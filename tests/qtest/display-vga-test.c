@@ -9058,7 +9058,7 @@ static void ati_radeon_surface_swap(void)
          */
         qtest_memset(qts, fb, 0, sizeof(physical) + 0x20);
         qtest_writel(qts, mmio + ATI_SURFACE0_LOWER, 0x4000);
-        qtest_writel(qts, mmio + ATI_SURFACE0_UPPER, 0x401f);
+        qtest_writel(qts, mmio + ATI_SURFACE0_UPPER, 0x43ff);
         qtest_writel(qts, mmio + ATI_SURFACE0_INFO, ATI_SURF_AP0_SWP_32BPP);
         qtest_writel(qts, mmio + ATI_SURFACE_CNTL, 0);
         qtest_writeq(qts, fb + 1, value);
@@ -9075,13 +9075,18 @@ static void ati_radeon_surface_swap(void)
         g_assert_cmphex(qtest_readb(qts, fb), ==, 0x21);
         g_assert_cmphex(qtest_readb(qts, fb + 7), ==, 0x32);
 
-        /* The swap ends at the surface bound. */
+        /*
+         * The swap ends at the surface bound, which has a granularity of
+         * 1 KB. radeon keeps the memory in the byte order the CPU sees:
+         * turning the NONSURF swap off turns the dword written through it
+         * around, as the chip would show it (ati-vga kept it as written).
+         */
         qtest_writel(qts, mmio + ATI_SURFACE_CNTL, ATI_SURF_AP0_SWP_16BPP);
-        qtest_writeq(qts, fb + 0x1c, value);
-        g_assert_cmphex(qtest_readq(qts, fb + 0x1c), ==, value);
+        qtest_writeq(qts, fb + 0x3fc, value);
+        g_assert_cmphex(qtest_readq(qts, fb + 0x3fc), ==, value);
         qtest_writel(qts, mmio + ATI_SURFACE_CNTL, ATI_SURF_TRANSLATION_DIS);
-        g_assert_cmphex(qtest_readq(qts, fb + 0x1c), ==,
-                        UINT64_C(0x01234567efcdab89));
+        g_assert_cmphex(qtest_readq(qts, fb + 0x3fc), ==,
+                        UINT64_C(0x23016745efcdab89));
 
         /*
          * In a native mode a NONSURF swap makes the frame buffer big
