@@ -66,7 +66,6 @@ const RadeonModel *radeon_find_model(uint16_t dev_id);
 
 #define ATI_R100_LINEAR_APER_SIZE (128 * MiB)
 #define ATI_R100_MMIO_SIZE (64 * KiB)
-#define ATI_HOST_DATA_ACC_BITS 128
 
 OBJECT_DECLARE_SIMPLE_TYPE(RadeonState, RADEON)
 
@@ -112,6 +111,7 @@ typedef struct RadeonRegs {
     uint32_t dst_y;
     uint32_t dst_line_start;
     uint32_t dp_gui_master_cntl;
+    uint32_t brush_y_x;
     uint32_t dp_brush_bkgd_clr;
     uint32_t dp_brush_frgd_clr;
     uint32_t brush_data[64];
@@ -127,6 +127,10 @@ typedef struct RadeonRegs {
     uint32_t dp_datatype;
     uint32_t dp_mix;
     uint32_t dp_write_mask;
+    uint32_t clr_cmp_cntl;
+    uint32_t clr_cmp_clr_src;
+    uint32_t clr_cmp_clr_dst;
+    uint32_t clr_cmp_mask;
     uint32_t default_offset;
     uint32_t default_pitch;
     uint16_t default_sc_bottom;
@@ -140,8 +144,6 @@ typedef struct RadeonHostDataState {
     uint32_t src_source;
     uint32_t row;
     uint32_t col;
-    uint32_t next;
-    uint32_t acc[4];
 } RadeonHostDataState;
 
 typedef struct RadeonCPParser {
@@ -280,7 +282,10 @@ void radeon_cp_exit(RadeonState *s);
 
 void radeon_2d_blt(RadeonState *s);
 void radeon_2d_line(RadeonState *s, uint32_t end);
-bool radeon_host_data_flush(RadeonState *s);
+void radeon_2d_bresenham(RadeonState *s, uint32_t err, uint32_t inc,
+                         uint32_t dec, unsigned int length);
+void radeon_2d_reset(RadeonState *s);
+void radeon_host_data_write(RadeonState *s, uint32_t data, bool last);
 void radeon_host_data_finish(RadeonState *s);
 
 #endif /* RADEON_INT_H */

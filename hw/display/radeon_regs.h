@@ -431,6 +431,7 @@
 #define SRC_MONO_FRGD                           0x00010000
 #define SRC_COLOR                               0x00030000
 #define DP_SRC_DATATYPE                         0x00030000
+#define DP_SRC_DATATYPE2                        0x00040000
 #define DP_BYTE_PIX_ORDER                       0x40000000
 #define DP_HOST_BIG_ENDIAN_EN                   0x20000000
 
@@ -453,6 +454,7 @@
 #define GMC_AUX_CLIP_CLEAR                      0x20000000
 #define GMC_DST_CLR_CMP_FCN_CLEAR               0x10000000
 #define GMC_WRITE_MASK_SET                      0x40000000
+#define GMC_SRC_DATATYPE2                       0x08000000
 #define GMC_DP_CONVERSION_TEMP_6500             0x00000000
 
 /* DP_GUI_MASTER_CNTL ROP3 named constants */
@@ -483,6 +485,14 @@
 #define DST_POLYLINE_NONLAST                    0x00008000
 #define DST_RASTER_STALL                        0x00010000
 #define DST_POLY_EDGE                           0x00040000
+
+/* CLR_CMP_CNTL bit constants */
+#define CLR_CMP_FN_SRC                          0x00000007
+#define CLR_CMP_FN_DST                          0x00000700
+#define CLR_CMP_SRC_SOURCE                      0x03000000
+
+/* SC_*: a sign in bit 15 and a 14 bit magnitude */
+#define RADEON_SC_MASK                          0x0000bfff
 
 /* DP_MIX bit constants */
 #define DP_SRC_RECT                             0x00000200

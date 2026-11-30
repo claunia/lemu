@@ -939,6 +939,14 @@ static inline uint32_t radeon_reg_read_offs(uint32_t reg, int offs,
     }
 }
 
+/* DP_CNTL_XDIR_YDIR_YMAJOR: the direction bits of DP_CNTL elsewhere */
+static uint32_t radeon_dp_cntl_directions(RadeonState *s)
+{
+    return (s->regs.dp_cntl & DST_X_LEFT_TO_RIGHT ? BIT(31) : 0) |
+           (s->regs.dp_cntl & DST_Y_TOP_TO_BOTTOM ? BIT(15) : 0) |
+           (s->regs.dp_cntl & DST_Y_MAJOR);
+}
+
 static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
 {
     RadeonState *s = opaque;
@@ -1142,6 +1150,12 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
               ((s->regs.dp_datatype & DP_SRC_DATATYPE) >> 4) |
               (s->regs.dp_mix & DP_ROP3) |
               ((s->regs.dp_mix & DP_SRC_SOURCE) << 16);
+        /* GMC_SRC_DATATYPE2 is DP_DATATYPE's third source type bit */
+        val = (val & ~GMC_SRC_DATATYPE2) |
+              ((s->regs.dp_datatype & DP_SRC_DATATYPE2) << 9);
+        break;
+    case BRUSH_Y_X ... BRUSH_Y_X + 3:
+        val = radeon_reg_read_offs(s->regs.brush_y_x, addr - BRUSH_Y_X, size);
         break;
     case SRC_OFFSET:
         val = s->regs.src_offset;
@@ -1171,6 +1185,10 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case DP_CNTL:
         val = s->regs.dp_cntl;
         break;
+    case DP_CNTL_XDIR_YDIR_YMAJOR ... DP_CNTL_XDIR_YDIR_YMAJOR + 3:
+        val = radeon_reg_read_offs(radeon_dp_cntl_directions(s),
+                                   addr - DP_CNTL_XDIR_YDIR_YMAJOR, size);
+        break;
     case DP_DATATYPE:
         val = s->regs.dp_datatype;
         break;
@@ -1179,6 +1197,18 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case DP_WRITE_MASK:
         val = s->regs.dp_write_mask;
+        break;
+    case CLR_CMP_CNTL:
+        val = s->regs.clr_cmp_cntl;
+        break;
+    case CLR_CMP_CLR_SRC:
+        val = s->regs.clr_cmp_clr_src;
+        break;
+    case CLR_CMP_CLR_DST:
+        val = s->regs.clr_cmp_clr_dst;
+        break;
+    case CLR_CMP_MASK:
+        val = s->regs.clr_cmp_mask;
         break;
     case DEFAULT_OFFSET:
         val = s->regs.default_offset >> 10;
@@ -1646,8 +1676,18 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         s->regs.dp_gui_master_cntl = data & 0xf800000f;
         s->regs.dp_datatype = (data & 0x0f00) >> 8 | (data & 0x30f0) << 4 |
                               (data & 0x4000) << 16 |
+                              (data & GMC_SRC_DATATYPE2) >> 9 |
                               (s->regs.dp_datatype & DP_HOST_BIG_ENDIAN_EN);
         s->regs.dp_mix = (data & GMC_ROP3_MASK) | (data & 0x7000000) >> 16;
+        /* it sets Y top to bottom, X stays as it was */
+        s->regs.dp_cntl |= DST_Y_TOP_TO_BOTTOM;
+        if (data & GMC_WRITE_MASK_SET) {
+            s->regs.dp_write_mask = UINT32_MAX;
+            s->regs.clr_cmp_mask = UINT32_MAX;
+        }
+        if (data & GMC_DST_CLR_CMP_FCN_CLEAR) {
+            s->regs.clr_cmp_cntl &= ~(CLR_CMP_FN_SRC | CLR_CMP_FN_DST);
+        }
         radeon_update_default_pitch_offset(s);
         if (!(data & GMC_SRC_CLIPPING)) {
             s->regs.src_sc_right = s->regs.default_sc_right;
@@ -1659,6 +1699,10 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             s->regs.sc_right = s->regs.default_sc_right;
             s->regs.sc_bottom = s->regs.default_sc_bottom;
         }
+        break;
+    case BRUSH_Y_X ... BRUSH_Y_X + 3:
+        radeon_reg_write_offs(&s->regs.brush_y_x, addr - BRUSH_Y_X, data, size);
+        s->regs.brush_y_x &= 0x707;
         break;
     case DST_WIDTH_X:
         s->regs.dst_x = data & 0x3fff;
@@ -1722,12 +1766,41 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case DP_WRITE_MASK:
         s->regs.dp_write_mask = data;
         break;
-    case DP_CNTL_XDIR_YDIR_YMAJOR:
+    case DP_CNTL_XDIR_YDIR_YMAJOR ... DP_CNTL_XDIR_YDIR_YMAJOR + 3:
+    {
+        uint32_t val = radeon_dp_cntl_directions(s);
+
+        radeon_reg_write_offs(&val, addr - DP_CNTL_XDIR_YDIR_YMAJOR,
+                              data, size);
         s->regs.dp_cntl &= ~(DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM |
                              DST_Y_MAJOR);
-        s->regs.dp_cntl |= (data & BIT(31) ? DST_X_LEFT_TO_RIGHT : 0) |
-                           (data & BIT(15) ? DST_Y_TOP_TO_BOTTOM : 0) |
-                           (data & BIT(2) ? DST_Y_MAJOR : 0);
+        s->regs.dp_cntl |= (val & BIT(31) ? DST_X_LEFT_TO_RIGHT : 0) |
+                           (val & BIT(15) ? DST_Y_TOP_TO_BOTTOM : 0) |
+                           (val & DST_Y_MAJOR);
+        break;
+    }
+    case CLR_CMP_CNTL:
+        s->regs.clr_cmp_cntl = data & (CLR_CMP_FN_SRC | CLR_CMP_FN_DST |
+                                       CLR_CMP_SRC_SOURCE);
+        break;
+    case CLR_CMP_CLR_SRC:
+        s->regs.clr_cmp_clr_src = data;
+        break;
+    case CLR_CMP_CLR_DST:
+        s->regs.clr_cmp_clr_dst = data;
+        break;
+    case CLR_CMP_MASK:
+        s->regs.clr_cmp_mask = data;
+        break;
+    case DST_BRES_LNTH:
+    case DST_BRES_LNTH_SUB:
+        s->mmregs[addr / 4] = data;
+        /* the length, in 1/16 pixels for _SUB */
+        radeon_2d_bresenham(s, s->mmregs[DST_BRES_ERR / 4],
+                            s->mmregs[DST_BRES_INC / 4],
+                            s->mmregs[DST_BRES_DEC / 4],
+                            (data >> (addr == DST_BRES_LNTH_SUB ? 4 : 0)) &
+                            0x3fff);
         break;
     case DEFAULT_OFFSET:
         /* Radeon has DEFAULT_PITCH_OFFSET here like DST_PITCH_OFFSET */
@@ -1741,34 +1814,34 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         s->regs.default_sc_bottom = (data >> 16) & 0x3fff;
         break;
     case SC_TOP_LEFT:
-        s->regs.sc_left = data & 0x3fff;
-        s->regs.sc_top = (data >> 16) & 0x3fff;
+        s->regs.sc_left = data & RADEON_SC_MASK;
+        s->regs.sc_top = (data >> 16) & RADEON_SC_MASK;
         break;
     case SC_LEFT:
-        s->regs.sc_left = data & 0x3fff;
+        s->regs.sc_left = data & RADEON_SC_MASK;
         break;
     case SC_TOP:
-        s->regs.sc_top = data & 0x3fff;
+        s->regs.sc_top = data & RADEON_SC_MASK;
         break;
     case SC_BOTTOM_RIGHT:
-        s->regs.sc_right = data & 0x3fff;
-        s->regs.sc_bottom = (data >> 16) & 0x3fff;
+        s->regs.sc_right = data & RADEON_SC_MASK;
+        s->regs.sc_bottom = (data >> 16) & RADEON_SC_MASK;
         break;
     case SC_RIGHT:
-        s->regs.sc_right = data & 0x3fff;
+        s->regs.sc_right = data & RADEON_SC_MASK;
         break;
     case SC_BOTTOM:
-        s->regs.sc_bottom = data & 0x3fff;
+        s->regs.sc_bottom = data & RADEON_SC_MASK;
         break;
     case SRC_SC_BOTTOM_RIGHT:
-        s->regs.src_sc_right = data & 0x3fff;
-        s->regs.src_sc_bottom = (data >> 16) & 0x3fff;
+        s->regs.src_sc_right = data & RADEON_SC_MASK;
+        s->regs.src_sc_bottom = (data >> 16) & RADEON_SC_MASK;
         break;
     case SRC_SC_RIGHT:
-        s->regs.src_sc_right = data & 0x3fff;
+        s->regs.src_sc_right = data & RADEON_SC_MASK;
         break;
     case SRC_SC_BOTTOM:
-        s->regs.src_sc_bottom = data & 0x3fff;
+        s->regs.src_sc_bottom = data & RADEON_SC_MASK;
         break;
     case RBBM_GUICNTL:
         s->regs.rbbm_guicntl = data & HOST_DATA_SWAP_MASK;
@@ -1796,14 +1869,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             data = ror32(data, 16);
             break;
         }
-        s->host_data.acc[s->host_data.next++] = data;
-        if (addr == HOST_DATA_LAST) {
-            radeon_host_data_finish(s);
-            s->host_data.next = 0;
-        } else if (s->host_data.next >= 4) {
-            radeon_host_data_flush(s);
-            s->host_data.next = 0;
-        }
+        radeon_host_data_write(s, data, addr == HOST_DATA_LAST);
         break;
     case SURFACE0_LOWER_BOUND ... SURFACE0_LOWER_BOUND + ATI_SURFACES * 0x10 - 1:
         if (addr & 0xf) {
@@ -2071,9 +2137,9 @@ static void radeon_vga_reset(DeviceState *dev)
     s->mode = VGA_MODE;
 
     s->host_data.active = false;
-    s->host_data.next = 0;
     s->host_data.row = 0;
     s->host_data.col = 0;
+    radeon_2d_reset(s);
     s->regs.rbbm_guicntl = 0;
     s->regs.config_cntl = 0;
     s->regs.surface_cntl = 0;
