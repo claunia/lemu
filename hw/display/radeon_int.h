@@ -388,5 +388,6 @@ void radeon_host_data_finish(RadeonState *s);
 extern const VMStateDescription vmstate_radeon_2d;
 extern const VMStateDescription vmstate_radeon_cp;
 extern const VMStateDescription vmstate_radeon_tcl;
+extern const VMStateDescription vmstate_radeon_3d;
 
 #endif /* RADEON_INT_H */

@@ -561,15 +561,13 @@ static void radeon_tex_axis(float coord, int size, int mode, bool d3d,
 
 /*
  * Whether the engine lays out tiled colour buffers and textures as the
- * hardware does. Not yet: the CRTC shows the screen and the 2D engine and
- * the CPU apertures draw in it as if it were linear whatever
- * CRTC_OFFSET_CNTL, DST_TILE and the surfaces say, and MorphOS tiles its
- * screen (CRTC_TILE_EN with COLOR_TILE_ENABLE in RB3D_COLORPITCH), so the
- * 3D engine has to keep them linear as well until those untile.
+ * hardware does. It does: the CRTC, the 2D engine and the CPU's tiled
+ * surfaces untile them too, so MorphOS's tiled screen (CRTC_TILE_EN with
+ * COLOR_TILE_ENABLE in RB3D_COLORPITCH) looks the same to all of them.
  */
 static bool radeon_3d_tiling(RadeonState *s)
 {
-    return false;
+    return true;
 }
 
 /*
@@ -577,10 +575,12 @@ static bool radeon_3d_tiling(RadeonState *s)
  * or tiled as tile says (bits 2 to 4 of TXOFFSET: 1 macro tiled, 2 or 4
  * micro tiled; colour buffers use 1 and 2). Micro tiles are 32 bytes (4x2
  * pixels of 4 bytes, 8x2 or 4x4 of 2 bytes, 8x4 of 1 byte); macro tiles
- * are 2 KB, laid out as Mesa's radeon_span.c has them, for 4 byte pixels.
+ * are 2 KB, laid out as Mesa's radeon_span.c has them, for 4 byte pixels;
+ * base, the buffer's offset, gives the bank of the first tile (textures
+ * pass 0: exact for textures that start on an even 2 KB tile).
  */
-static uint32_t radeon_tile_offset(int tile, uint32_t pitch, int x, int y,
-                                   int bypp)
+static uint32_t radeon_3d_tile_offset(uint32_t base, int tile,
+                                      uint32_t pitch, int x, int y, int bypp)
 {
     int micro = (tile >> 1) & 3;
     uint32_t o;
@@ -598,8 +598,9 @@ static uint32_t radeon_tile_offset(int tile, uint32_t pitch, int x, int y,
             o += (y & 1) << 4;
             o += (x & 3) << 2;
         } else {
+            /* the bank of the first tile, as radeon_tile_offset() has it */
             o = ((y >> 3) * (pitch >> 8) + (x >> 6)) << 11;
-            o += (((y >> 2) ^ (x >> 6)) & 1) << 10;
+            o += (((y >> 2) ^ (x >> 6) ^ (base >> 11)) & 1) << 10;
             o += (((y >> 3) ^ (x >> 5)) & 1) << 9;
             o += (((y >> 1) ^ (x >> 5)) & 1) << 8;
             o += (((y >> 2) ^ (x >> 4)) & 1) << 7;
@@ -717,8 +718,8 @@ static void radeon_tex_fetch(const ATITexture *t, int level, int x, int y,
          * (UYVY). Without YUV_TO_RGB the components come as they are.
          */
         uint32_t pair = radeon_ld(t->data, l->off +
-                                  radeon_tile_offset(t->tile, l->pitch,
-                                                     x & ~1, y, 2),
+                                  radeon_3d_tile_offset(0, t->tile, l->pitch,
+                                                        x & ~1, y, 2),
                                   4, t->xm);
         int yy, u, vv;
         float yf;
@@ -748,8 +749,9 @@ static void radeon_tex_fetch(const ATITexture *t, int level, int x, int y,
         out[3] = 1.0f;
         return;
     }
-    v = radeon_ld(t->data, l->off + radeon_tile_offset(t->tile, l->pitch,
-                                                       x, y, t->bypp),
+    v = radeon_ld(t->data, l->off + radeon_3d_tile_offset(0, t->tile,
+                                                          l->pitch, x, y,
+                                                          t->bypp),
                   t->bypp, t->xm);
     v = radeon_swap(v, t->bypp, t->swap);
     radeon_texel_decode(t, v, out);
@@ -1532,8 +1534,9 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
 {
     RadeonState *s = c->s;
     uint32_t off = c->cb_offset +
-                   radeon_tile_offset(c->cb_tile, c->cb_pitch * c->cb_bypp,
-                                      x, y, c->cb_bypp);
+                   radeon_3d_tile_offset(c->cb_offset, c->cb_tile,
+                                         c->cb_pitch * c->cb_bypp,
+                                         x, y, c->cb_bypp);
     uint32_t v, old = 0;
     int i;
 
@@ -2950,6 +2953,37 @@ const VMStateDescription vmstate_radeon_tcl = {
         VMSTATE_STRUCT_ARRAY(tcl.aos, RadeonState, ATI_AOS_MAX, 0,
                              vmstate_radeon_aos, RadeonAos),
         VMSTATE_INT32(tcl.naos, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static int radeon_3d_post_load(void *opaque, int version_id)
+{
+    RadeonState *s = opaque;
+
+    return s->tcl.port_count > ATI_PORT_DWORDS ||
+           s->tcl.port_expected > ATI_PORT_DWORDS ? -EINVAL : 0;
+}
+
+/*
+ * The state of the 3D engine outside its registers: vertices written to
+ * SE_PORT_DATA so far, the R100 fog table and an indexed draw waiting for
+ * its indices. A subsection of the device's.
+ */
+const VMStateDescription vmstate_radeon_3d = {
+    .name = "radeon/3d",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = radeon_3d_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(tcl.port, RadeonState, ATI_PORT_DWORDS),
+        VMSTATE_UINT32(tcl.port_count, RadeonState),
+        VMSTATE_UINT32(tcl.port_expected, RadeonState),
+        VMSTATE_UINT8_ARRAY(tcl.fog_table, RadeonState, 256),
+        VMSTATE_UINT8(tcl.fog_index, RadeonState),
+        VMSTATE_BOOL(tcl.indx_pending, RadeonState),
+        VMSTATE_UINT32(tcl.indx_fmt, RadeonState),
+        VMSTATE_UINT32(tcl.indx_vf, RadeonState),
         VMSTATE_END_OF_LIST()
     },
 };
