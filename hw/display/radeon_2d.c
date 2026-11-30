@@ -16,6 +16,7 @@
 #include "ui/console.h"
 #include "ui/rect.h"
 #include "trace.h"
+#include "migration/vmstate.h"
 
 /*
  * NOTE:
@@ -1031,3 +1032,57 @@ void radeon_2d_reset(RadeonState *s)
            offsetof(RadeonRegs, rbbm_guicntl) -
            offsetof(RadeonRegs, dst_offset));
 }
+
+/* the state of the 2D engine, a subsection of the device's */
+const VMStateDescription vmstate_radeon_2d = {
+    .name = "radeon/2d",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(regs.dst_offset, RadeonState),
+        VMSTATE_UINT32(regs.dst_pitch, RadeonState),
+        VMSTATE_UINT32(regs.dst_tile, RadeonState),
+        VMSTATE_UINT32(regs.dst_width, RadeonState),
+        VMSTATE_UINT32(regs.dst_height, RadeonState),
+        VMSTATE_UINT32(regs.src_offset, RadeonState),
+        VMSTATE_UINT32(regs.src_pitch, RadeonState),
+        VMSTATE_UINT32(regs.src_tile, RadeonState),
+        VMSTATE_UINT32(regs.src_x, RadeonState),
+        VMSTATE_UINT32(regs.src_y, RadeonState),
+        VMSTATE_UINT32(regs.dst_x, RadeonState),
+        VMSTATE_UINT32(regs.dst_y, RadeonState),
+        VMSTATE_UINT32(regs.dst_line_start, RadeonState),
+        VMSTATE_UINT32(regs.dp_gui_master_cntl, RadeonState),
+        VMSTATE_UINT32(regs.brush_y_x, RadeonState),
+        VMSTATE_UINT32(regs.dp_brush_bkgd_clr, RadeonState),
+        VMSTATE_UINT32(regs.dp_brush_frgd_clr, RadeonState),
+        VMSTATE_UINT32_ARRAY(regs.brush_data, RadeonState, 64),
+        VMSTATE_UINT32(regs.dp_src_frgd_clr, RadeonState),
+        VMSTATE_UINT32(regs.dp_src_bkgd_clr, RadeonState),
+        VMSTATE_UINT16(regs.sc_top, RadeonState),
+        VMSTATE_UINT16(regs.sc_left, RadeonState),
+        VMSTATE_UINT16(regs.sc_bottom, RadeonState),
+        VMSTATE_UINT16(regs.sc_right, RadeonState),
+        VMSTATE_UINT16(regs.src_sc_bottom, RadeonState),
+        VMSTATE_UINT16(regs.src_sc_right, RadeonState),
+        VMSTATE_UINT32(regs.dp_cntl, RadeonState),
+        VMSTATE_UINT32(regs.dp_datatype, RadeonState),
+        VMSTATE_UINT32(regs.dp_mix, RadeonState),
+        VMSTATE_UINT32(regs.dp_write_mask, RadeonState),
+        VMSTATE_UINT32(regs.clr_cmp_cntl, RadeonState),
+        VMSTATE_UINT32(regs.clr_cmp_clr_src, RadeonState),
+        VMSTATE_UINT32(regs.clr_cmp_clr_dst, RadeonState),
+        VMSTATE_UINT32(regs.clr_cmp_mask, RadeonState),
+        VMSTATE_UINT32(regs.default_offset, RadeonState),
+        VMSTATE_UINT32(regs.default_pitch, RadeonState),
+        VMSTATE_UINT16(regs.default_sc_bottom, RadeonState),
+        VMSTATE_UINT16(regs.default_sc_right, RadeonState),
+        VMSTATE_UINT32(regs.default_tile, RadeonState),
+        VMSTATE_UINT32(regs.rbbm_guicntl, RadeonState),
+        VMSTATE_BOOL(host_data.active, RadeonState),
+        VMSTATE_UINT32(host_data.src_source, RadeonState),
+        VMSTATE_UINT32(host_data.row, RadeonState),
+        VMSTATE_UINT32(host_data.col, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};

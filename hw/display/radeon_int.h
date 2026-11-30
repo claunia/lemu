@@ -287,5 +287,6 @@ void radeon_2d_bresenham(RadeonState *s, uint32_t err, uint32_t inc,
 void radeon_2d_reset(RadeonState *s);
 void radeon_host_data_write(RadeonState *s, uint32_t data, bool last);
 void radeon_host_data_finish(RadeonState *s);
+extern const VMStateDescription vmstate_radeon_2d;
 
 #endif /* RADEON_INT_H */
