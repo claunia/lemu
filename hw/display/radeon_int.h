@@ -79,6 +79,8 @@ typedef struct RadeonRegs {
     uint32_t crtc_gen_cntl;
     uint32_t crtc_ext_cntl;
     uint32_t dac_cntl;
+    uint32_t dac_ext_cntl;
+    uint32_t dac_macro_cntl;
     uint32_t gpio_vga_ddc;
     uint32_t gpio_dvi_ddc;
     uint32_t gpio_monid;
@@ -250,6 +252,20 @@ struct RadeonState {
     uint32_t vis_lo, vis_hi;
     int vis_xm;
     uint32_t *mmregs;   /* registers that are only stored */
+    /*
+     * The display's clock and scan: the PLL dividers in use (PPLL_REF_DIV
+     * and PPLL_DIV_0 to 3), the offset and pitch the CRTC shows (CRTC_OFFSET
+     * and CRTC_PITCH take effect at the vertical blank when the guest locks
+     * them or a flip is pending) and where the CRTC is in its frame.
+     */
+    uint32_t pll_active[5];
+    uint32_t crtc_offset_active;
+    uint32_t crtc_pitch_active;
+    int64_t crtc_frame_start_ns;
+    uint32_t crtc_event_line;
+    uint32_t crtc_frame;
+    uint16_t crtc_vline;
+    bool crtc_vblank_save;
 };
 
 /* the R200 family: R200, RV250, RV280 and the RS300 IGPs */
