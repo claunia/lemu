@@ -3747,6 +3747,7 @@ static void r200_load_vbpntr(RadeonState *s, const uint32_t *d, uint32_t n)
 /* the attributes of a vertex, in the order of its dwords */
 typedef struct R200Attr {
     int count;
+    bool fcolor;                /* an R200 colour of floats */
 } R200Attr;
 
 /*
@@ -3815,6 +3816,7 @@ static int r200_vtx_attrs(uint32_t fmt0, uint32_t fmt1, R200Attr *attr)
     }
     for (i = 0; i < 8; i++) {
         if (R200_VTX_COLOR(fmt0, i)) {
+            attr[n].fcolor = R200_VTX_COLOR(fmt0, i) >= 2;
             attr[n++].count = color[R200_VTX_COLOR(fmt0, i)];
         }
     }
@@ -3880,7 +3882,7 @@ static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
     uint32_t count = MIN(VF_NUM_VERTICES(vf), ATI_3D_MAX_VERTS);
     uint32_t nvtx = 0, size, i, j, a;
     uint32_t *arr[ATI_AOS_MAX] = { NULL }, *buf;
-    R200Attr attr[32];
+    R200Attr attr[32] = { 0 };
     int nattr;
     ATI3DCtx c;
     ATIVertex *v;
@@ -3949,6 +3951,22 @@ static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
         for (a = 0; a < nattr; a++) {
             int k, have = a < t->naos ? t->aos[a].size : 0;
 
+            if (attr[a].fcolor && have == 1) {
+                /*
+                 * A colour of floats from an array of one dword a vertex:
+                 * the array holds packed colours (ATI's Mac OS X driver
+                 * draws glColorPointer's bytes so)
+                 */
+                float col[4];
+                bool rgba = vf & VF_COLOR_ORDER_RGBA;
+
+                radeon_unpack_color(arr[a][j * t->aos[a].stride], rgba, col);
+                for (k = 0; k < attr[a].count; k++) {
+                    dst[k] = f2u(col[k < 3 && !rgba ? 2 - k : k]);
+                }
+                dst += attr[a].count;
+                continue;
+            }
             for (k = 0; k < attr[a].count; k++) {
                 dst[k] = k < have ? arr[a][j * t->aos[a].stride + k] :
                          f2u(k == 3 ? 1.0f : 0.0f);
@@ -4405,7 +4423,12 @@ static void radeon_clear_zmask(RadeonState *s, uint32_t first, uint32_t n)
                      zf == 2 || zf == 3 || zf == 9 ? 0xffffff : 0xffffffff;
     uint32_t pitch = r3d(s, R3D_DEPTHPITCH) & 0x1ff8;
     uint32_t base = radeon_fb_offset(s, r3d(s, R3D_DEPTHOFFSET) & ~0xf);
-    uint32_t clear = r3d(s, R3D_DEPTHCLEARVALUE) & zmask;
+    /*
+     * the stencil, in the top byte of the 24 bit formats, is cleared with
+     * the depth: ATI's Mac OS X driver clears both this way
+     */
+    uint32_t keep = zmask == 0xffffff ? 0 : ~zmask;
+    uint32_t clear = r3d(s, R3D_DEPTHCLEARVALUE) & ~keep;
     uint32_t across = pitch / 16, t, lo = UINT32_MAX, hi = 0;
     int xm = radeon_vram_xm(s, base);
 
@@ -4427,7 +4450,7 @@ static void radeon_clear_zmask(RadeonState *s, uint32_t first, uint32_t n)
                 uint32_t v = radeon_ld(s->vga.vram_ptr, off, bypp, xm);
 
                 radeon_st(s->vga.vram_ptr, off, bypp, xm,
-                          (v & ~zmask) | clear);
+                          (v & keep) | clear);
             }
             lo = MIN(lo, row);
             hi = MAX(hi, row + 16 * bypp);
