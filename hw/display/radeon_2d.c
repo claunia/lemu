@@ -146,7 +146,7 @@ typedef struct {
  * coordinates keep the layout the same for every pixel size. A macro tile
  * is 2 KB, eight rows of 256 bytes whose 64 byte pieces the banks
  * interleave; base, the surface's offset, gives the bank of its first tile.
- * Micro tiles are two rows of 16 bytes, for 32 bit pixels only.
+ * Micro tiles are two rows of 16 bytes.
  */
 bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
                         unsigned int tile, uint32_t xbyte, uint32_t y,
@@ -162,7 +162,11 @@ bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
         return true;
     }
     if (tile & 2) {
-        if (cpp != 4 || (pitch & 127)) {
+        /*
+         * In bytes, the same for every pixel size: ATI's Windows 98 OpenGL
+         * driver uploads 16 bit textures micro tiled
+         */
+        if (pitch & (tile & 1 ? 127 : 31)) {
             return false;
         }
         if (tile & 1) {
