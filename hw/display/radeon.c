@@ -1506,6 +1506,16 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case MC_STATUS:
         val = 5;
         break;
+    case RADEON_DMA_GUI_STATUS:
+    case RADEON_DMA_VID_STATUS:
+        /*
+         * The bus master DMA channels never run, so their state machines
+         * are always stopped: the GUI channel reads 2 and the video one 8.
+         * ATI's Windows 98 driver stops them at start and waits for these.
+         */
+        val = (s->mmregs[addr / 4] & ~0x1f) |
+              (addr == RADEON_DMA_GUI_STATUS ? 2 : 8);
+        break;
     case MEM_SDRAM_MODE_REG:
         val = BIT(28) | BIT(20);
         break;
@@ -2767,6 +2777,14 @@ static void radeon_vga_reset(DeviceState *dev)
 {
     RadeonState *s = RADEON(dev);
 
+    /* QEMU's VGA BIOS gets the tables of ATI's (radeon_combios.c) */
+    if (s->default_rom && s->dev.has_rom &&
+        radeon_combios_install(s, memory_region_get_ram_ptr(&s->dev.rom),
+                               memory_region_size(&s->dev.rom))) {
+        memory_region_set_dirty(&s->dev.rom, 0,
+                                memory_region_size(&s->dev.rom));
+    }
+
     /* a DDC transfer in flight ends */
     i2c_end_transfer(s->bbi2c.bus);
     bitbang_i2c_init(&s->bbi2c, s->bbi2c.bus);
@@ -2826,6 +2844,13 @@ static void radeon_vga_reset(DeviceState *dev)
     s->host_data.row = 0;
     s->host_data.col = 0;
     radeon_2d_reset(s);
+    /*
+     * A reset clears the registers that are only stored, and the BIOS
+     * scratch ones, where drivers keep what state the card is in: ATI's
+     * Windows 98 driver stops at the next boot when it finds its own.
+     */
+    memset(s->mmregs, 0, memory_region_size(&s->mm));
+    memset(s->regs.bios_scratch, 0, sizeof(s->regs.bios_scratch));
     s->regs.rbbm_guicntl = 0;
     s->regs.config_cntl = 0;
     s->regs.surface_cntl = 0;

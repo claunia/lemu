@@ -438,7 +438,14 @@ static uint32_t radeon_cp_xy(RadeonState *s, uint32_t xy, uint32_t wh)
     return ((uint32_t)x & 0x3fff) << 16 | ((uint32_t)y & 0x3fff);
 }
 
-static bool radeon_cp_paint(RadeonState *s, const uint32_t *d, uint32_t n)
+/*
+ * CNTL_PAINT_MULTI gives each rectangle as X:Y and W:H, as X.Org uses it.
+ * CNTL_PAINT gives its corners instead: the top left as Y:X and the bottom
+ * right, which is not drawn, as Y:X. ATI's Windows 98 driver fills its
+ * rectangles with it.
+ */
+static bool radeon_cp_paint(RadeonState *s, uint8_t op, const uint32_t *d,
+                            uint32_t n)
 {
     RadeonCPSettings st;
     uint32_t i;
@@ -453,8 +460,21 @@ static bool radeon_cp_paint(RadeonState *s, const uint32_t *d, uint32_t n)
     radeon_cp_settings_apply(s, d, &st);
     radeon_cp_mono_apply(s, st.gui, d + st.dwords);
     for (; i < n; i += 2) {
-        radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, d[i], d[i + 1]));
-        radeon_cp_reg(s, DST_WIDTH_HEIGHT, d[i + 1]);
+        uint32_t xy = d[i], wh = d[i + 1];
+
+        if (op == CP3_CNTL_PAINT) {
+            int y1 = sextract32(d[i], 16, 16), x1 = sextract32(d[i], 0, 16);
+            int y2 = sextract32(d[i + 1], 16, 16);
+            int x2 = sextract32(d[i + 1], 0, 16);
+
+            if (x2 <= x1 || y2 <= y1) {
+                continue;
+            }
+            xy = (uint32_t)(x1 & 0xffff) << 16 | (y1 & 0xffff);
+            wh = (uint32_t)(x2 - x1) << 16 | (y2 - y1);
+        }
+        radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, xy, wh));
+        radeon_cp_reg(s, DST_WIDTH_HEIGHT, wh);
     }
     return true;
 }
@@ -647,6 +667,70 @@ static bool radeon_cp_nextchar(RadeonState *s, const uint32_t *d, uint32_t n)
     radeon_cp_reg(s, DST_Y_X, rol32(xy, 16));
     radeon_cp_reg(s, DST_HEIGHT_WIDTH, d[1]);
     return radeon_cp_host_data(s, d + 2, n - 2);
+}
+
+/*
+ * CNTL_SMALLTEXT: the settings, the text colour (and the background one
+ * when the background is drawn), the baseline as Y:X, then one header per
+ * character with its bits right after. A header holds the advance from the
+ * last character in bits 7:0, how far the character rises above the
+ * baseline in 15:8, its width in 23:16 and its height in 31:24. The bits
+ * run on from row to row, as host data does, and fill whole dwords.
+ * ATI's Windows 98 driver draws all its text with it.
+ */
+static bool radeon_cp_smalltext(RadeonState *s, const uint32_t *d, uint32_t n)
+{
+    RadeonCPSettings st;
+    uint32_t i, colours, src_type;
+    int x, y;
+
+    if (!radeon_cp_settings(d, n, &st)) {
+        return false;
+    }
+    src_type = GMC_SRC_DT(st.gui);
+    if (src_type > 1) {
+        return false;   /* only mono text */
+    }
+    colours = src_type == 1 ? 1 : 2;
+    if (n < st.dwords + colours + 1) {
+        return false;
+    }
+    /* every character must be whole before anything is drawn */
+    for (i = st.dwords + colours + 1; i < n; ) {
+        uint32_t w = extract32(d[i], 16, 8), h = extract32(d[i], 24, 8);
+
+        i += 1 + DIV_ROUND_UP(w * h, 32);
+        if (i > n) {
+            return false;
+        }
+    }
+    radeon_cp_settings_apply(s, d, &st);
+    i = st.dwords;
+    radeon_cp_reg(s, DP_SRC_FRGD_CLR, d[i++]);
+    if (colours == 2) {
+        radeon_cp_reg(s, DP_SRC_BKGD_CLR, d[i++]);
+    }
+    y = sextract32(d[i], 16, 16);
+    x = sextract32(d[i], 0, 16);
+    i++;
+    while (i < n) {
+        uint32_t hdr = d[i++];
+        unsigned int w = extract32(hdr, 16, 8), h = extract32(hdr, 24, 8);
+        unsigned int dwords = DIV_ROUND_UP(w * h, 32);
+        int top = y - (int)extract32(hdr, 8, 8);
+
+        x += extract32(hdr, 0, 8);
+        if (w && h) {
+            radeon_cp_reg(s, DST_Y_X, (uint32_t)(top & 0x3fff) << 16 |
+                                      (x & 0x3fff));
+            radeon_cp_reg(s, DST_HEIGHT_WIDTH, h << 16 | w);
+            if (!radeon_cp_host_data(s, d + i, dwords)) {
+                return false;
+            }
+        }
+        i += dwords;
+    }
+    return true;
 }
 
 static bool radeon_cp_load_palette(RadeonState *s, const uint32_t *d,
@@ -908,6 +992,10 @@ static bool radeon_cp_type3(RadeonState *s, uint32_t hdr, const uint32_t *d,
     uint8_t op = CP_PKT3_OPCODE(hdr);
 
     trace_radeon_cp_packet3(op, n);
+    trace_radeon_cp_packet3_data(n > 0 ? d[0] : 0, n > 1 ? d[1] : 0,
+                                 n > 2 ? d[2] : 0, n > 3 ? d[3] : 0,
+                                 n > 4 ? d[4] : 0, n > 5 ? d[5] : 0,
+                                 n > 6 ? d[6] : 0, n > 7 ? d[7] : 0);
     switch (op) {
     case CP3_NOP:
     case CP3_WAIT_FOR_IDLE:
@@ -932,13 +1020,15 @@ static bool radeon_cp_type3(RadeonState *s, uint32_t hdr, const uint32_t *d,
         return radeon_cp_load_palette(s, d, n);
     case CP3_CNTL_PAINT:
     case CP3_CNTL_PAINT_MULTI:
-        return radeon_cp_paint(s, d, n);
+        return radeon_cp_paint(s, op, d, n);
     case CP3_CNTL_BITBLT:
     case CP3_CNTL_BITBLT_MULTI:
     case CP3_CNTL_TRANS_BITBLT:
         return radeon_cp_bitblt(s, op, d, n);
     case CP3_CNTL_HOSTDATA_BLT:
         return radeon_cp_hostdata(s, d, n);
+    case CP3_CNTL_SMALLTEXT:
+        return radeon_cp_smalltext(s, d, n);
     case CP3_CNTL_POLYLINE:
         return radeon_cp_polyline(s, d, n);
     case CP3_CNTL_POLYSCANLINES:

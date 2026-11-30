@@ -75,6 +75,7 @@ system_ss.add(when: 'CONFIG_ATI_DBG', if_true: files('ati_dbg.c'))
 # the radeon device, which takes the register names of ati_dbg.c
 system_ss.add(when: 'CONFIG_RADEON', if_true: [files('radeon.c', 'radeon_2d.c',
                                                     'radeon_3d.c',
+                                                    'radeon_combios.c',
                                                     'radeon_cp.c'),
                                               pixman])
 system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c'), pixman])

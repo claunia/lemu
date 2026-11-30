@@ -154,6 +154,9 @@
 #define PM4_FPU_DMAJOR02                        0x079c
 #define PM4_FPU_STAT                            0x07a0
 #define PM4_STAT                                0x07b8
+/* the R100 bus master DMA channels, on top of the Rage 128 PM4 ones */
+#define RADEON_DMA_GUI_STATUS                   0x0790
+#define RADEON_DMA_VID_STATUS                   0x07b0
 #define PM4_TEST_CNTL                           0x07d0
 #define PM4_MICROCODE_ADDR                      0x07d4
 #define PM4_MICROCODE_RADDR                     0x07d8
