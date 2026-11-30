@@ -35,6 +35,7 @@
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "qemu/mem-reentrancy.h"
+#include "migration/vmstate.h"
 #include "radeon_int.h"
 #include "radeon_regs.h"
 #include "trace.h"
@@ -1602,6 +1603,148 @@ bool radeon_cp_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
     }
     return true;
 }
+
+/* Migration */
+
+#define CP_PKT_DWORDS           0x4000      /* the body of a packet at most */
+
+/* the body read so far fits the packet buffer */
+static bool radeon_cp_parser_valid(void *opaque, int version_id)
+{
+    RadeonCPParser *p = opaque;
+
+    return p->pos <= CP_PKT_DWORDS && p->left <= CP_PKT_DWORDS - p->pos &&
+           (!p->ready || (!p->left && CP_PKT_TYPE(p->hdr) == 3));
+}
+
+static const VMStateDescription vmstate_radeon_cp_parser = {
+    .name = "radeon/cp/parser",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(hdr, RadeonCPParser),
+        VMSTATE_UINT32(left, RadeonCPParser),
+        VMSTATE_UINT32(pos, RadeonCPParser),
+        VMSTATE_UINT32(reg, RadeonCPParser),
+        VMSTATE_BOOL(ready, RadeonCPParser),
+        VMSTATE_VALIDATE("parser in bounds", radeon_cp_parser_valid),
+        /* a partial packet: the dwords of its body so far */
+        VMSTATE_VARRAY_UINT32(buf, RadeonCPParser, pos, 0,
+                              vmstate_info_uint32, uint32_t),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static const VMStateDescription vmstate_radeon_cp_stream = {
+    .name = "radeon/cp/stream",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(base, RadeonCPStream),
+        VMSTATE_UINT32(pos, RadeonCPStream),
+        VMSTATE_UINT32(size, RadeonCPStream),
+        VMSTATE_STRUCT(p, RadeonCPStream, 0, vmstate_radeon_cp_parser,
+                       RadeonCPParser),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/* the ring dwords read ahead go from the start of the FIFO */
+static int radeon_cp_pre_save(void *opaque)
+{
+    RadeonState *s = opaque;
+    RadeonCPState *cp = &s->cp;
+
+    if (cp->fifo_rd) {
+        g_autofree uint32_t *tmp = g_new(uint32_t, cp->fifo_count);
+
+        for (uint32_t i = 0; i < cp->fifo_count; i++) {
+            tmp[i] = cp->fifo[(cp->fifo_rd + i) % CP_FIFO_DWORDS];
+        }
+        memcpy(cp->fifo, tmp, cp->fifo_count * sizeof(uint32_t));
+        cp->fifo_rd = 0;
+    }
+    return 0;
+}
+
+static bool radeon_cp_fifo_valid(void *opaque, int version_id)
+{
+    RadeonState *s = opaque;
+
+    return s->cp.fifo_rd == 0 && s->cp.fifo_count <= CP_FIFO_DWORDS;
+}
+
+static int radeon_cp_post_load(void *opaque, int version_id)
+{
+    RadeonState *s = opaque;
+
+    if (s->cp.ib_depth < 0 || s->cp.ib_depth > RADEON_CP_IB_DEPTH) {
+        return -EINVAL;
+    }
+    s->cp.running = false;
+    s->cp.in_reg = false;
+    return 0;
+}
+
+/*
+ * The command processor, a subsection of the device's: its registers, the
+ * packets it is in the middle of (a partial packet of the ring and of each
+ * indirect buffer), the ring dwords it has read ahead and when it goes on
+ * with the work left.
+ */
+const VMStateDescription vmstate_radeon_cp = {
+    .name = "radeon/cp",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = radeon_cp_pre_save,
+    .post_load = radeon_cp_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(cp.mc_fb_location, RadeonState),
+        VMSTATE_BOOL(cp.mc_fb_location_set, RadeonState),
+        VMSTATE_UINT32(cp.mc_agp_location, RadeonState),
+        VMSTATE_UINT32(cp.agp_base, RadeonState),
+        VMSTATE_UINT32(cp.aic_cntl, RadeonState),
+        VMSTATE_UINT32(cp.aic_pt_base, RadeonState),
+        VMSTATE_UINT32(cp.aic_lo_addr, RadeonState),
+        VMSTATE_UINT32(cp.aic_hi_addr, RadeonState),
+        VMSTATE_UINT32(cp.rb_base, RadeonState),
+        VMSTATE_UINT32(cp.rb_cntl, RadeonState),
+        VMSTATE_UINT32(cp.rb_rptr_addr, RadeonState),
+        VMSTATE_UINT32(cp.rb_rptr, RadeonState),
+        VMSTATE_UINT32(cp.rb_wptr, RadeonState),
+        VMSTATE_UINT32(cp.ib_base, RadeonState),
+        VMSTATE_UINT32(cp.ib_bufsz, RadeonState),
+        VMSTATE_UINT32(cp.csq_cntl, RadeonState),
+        VMSTATE_UINT32(cp.csq_mode, RadeonState),
+        VMSTATE_UINT32_ARRAY(cp.scratch, RadeonState, 8),
+        VMSTATE_UINT32(cp.scratch_umsk, RadeonState),
+        VMSTATE_UINT32(cp.scratch_addr, RadeonState),
+        VMSTATE_UINT32(cp.me_cntl, RadeonState),
+        VMSTATE_UINT32(cp.me_ram_addr, RadeonState),
+        VMSTATE_UINT32(cp.me_ram_raddr, RadeonState),
+        VMSTATE_UINT32_ARRAY(cp.me_ram, RadeonState, 512),
+        VMSTATE_UINT32(cp.soft_reset, RadeonState),
+        VMSTATE_BOOL(cp.rptr_addr_set, RadeonState),
+        VMSTATE_STRUCT(cp.ring, RadeonState, 0, vmstate_radeon_cp_parser,
+                       RadeonCPParser),
+        VMSTATE_STRUCT(cp.ib, RadeonState, 0, vmstate_radeon_cp_parser,
+                       RadeonCPParser),
+        VMSTATE_UINT32(cp.fifo_rd, RadeonState),
+        VMSTATE_UINT32(cp.fifo_count, RadeonState),
+        VMSTATE_VALIDATE("fifo in bounds", radeon_cp_fifo_valid),
+        VMSTATE_VARRAY_UINT32(cp.fifo, RadeonState, cp.fifo_count, 0,
+                              vmstate_info_uint32, uint32_t),
+        VMSTATE_STRUCT_ARRAY(cp.ibs, RadeonState, RADEON_CP_IB_DEPTH, 0,
+                             vmstate_radeon_cp_stream, RadeonCPStream),
+        VMSTATE_INT32(cp.ib_depth, RadeonState),
+        VMSTATE_INT64(cp.work, RadeonState),
+        VMSTATE_UINT32(cp.slice_packets, RadeonState),
+        VMSTATE_TIMER_PTR(cp.resume, RadeonState),
+        VMSTATE_UINT32_ARRAY(cp.palette, RadeonState, 256),
+        VMSTATE_UINT32(cp.palette_format, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
 
 void radeon_cp_reset(RadeonState *s)
 {
