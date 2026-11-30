@@ -187,6 +187,14 @@ static uint32_t radeon_gpu_translate(RadeonState *s, uint32_t addr,
             return 0;
         }
         ent = le32_to_cpu(ent);
+        /*
+         * A page the driver left out of the table: going to page 0 with
+         * it would overwrite the interrupt vectors (ATI's Windows 98
+         * driver maps 4 MB of its 32 MB of GART)
+         */
+        if (!(ent & ~(ATI_GPU_PAGE - 1))) {
+            return 0;
+        }
         *is_vram = false;
         *out = (ent & ~(ATI_GPU_PAGE - 1)) | (addr & (ATI_GPU_PAGE - 1));
         return left;
@@ -268,6 +276,16 @@ bool radeon_gpu_mapped(RadeonState *s, uint32_t addr, uint32_t len,
         len -= n;
     }
     return true;
+}
+
+/* whether a GPU address is in the GART or the AGP aperture */
+bool radeon_gpu_in_aperture(RadeonState *s, uint32_t addr)
+{
+    uint32_t start;
+
+    return ((s->cp.aic_cntl & AIC_GART_EN) &&
+            addr >= s->cp.aic_lo_addr && addr <= s->cp.aic_hi_addr) ||
+           radeon_range(s->cp.mc_agp_location, addr, &start);
 }
 
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,

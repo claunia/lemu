@@ -290,6 +290,7 @@ typedef struct ATI3DCtx {
     int cb_bypp;
     int cb_tile;                /* COLOR_TILE_ENABLE, COLOR_MICROTILE_ENABLE */
     bool cb_sys;                /* in system memory: cb_offset a GPU address */
+    bool cb_drop;               /* nowhere the GPU can write to */
     int xm;                     /* byte address swap of the frame buffer */
     int clip_x0, clip_y0, clip_x1, clip_y1;
     uint32_t rb3d_cntl;
@@ -1600,6 +1601,9 @@ static uint32_t radeon_cb_load(ATI3DCtx *c, uint32_t off)
     if (!c->cb_sys) {
         return radeon_ld(c->s->vga.vram_ptr, off, c->cb_bypp, c->xm);
     }
+    if (c->cb_drop) {
+        return 0;
+    }
     radeon_gpu_rw(c->s, off, b, c->cb_bypp, false);
     return radeon_ld(b, 0, c->cb_bypp, 0);
 }
@@ -1612,6 +1616,9 @@ static void radeon_cb_store(ATI3DCtx *c, uint32_t off, uint32_t v)
         radeon_st(c->s->vga.vram_ptr, off, c->cb_bypp, c->xm, v);
         c->dirty_lo = MIN(c->dirty_lo, off);
         c->dirty_hi = MAX(c->dirty_hi, off + c->cb_bypp);
+        return;
+    }
+    if (c->cb_drop) {
         return;
     }
     radeon_st(b, 0, c->cb_bypp, 0, v);
@@ -2774,7 +2781,13 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     if (!radeon_gpu_vram_offset(s, co, &c->cb_offset)) {
         c->cb_offset = radeon_fb_offset(s, co);
         if (s->cp.mc_fb_location_set) {
+            /*
+             * Through the GART or AGP only: anywhere else (as at 0 when a
+             * driver changes modes) the pixels are dropped, not written
+             * to the PCI bus over the guest's memory.
+             */
             c->cb_sys = true;
+            c->cb_drop = !radeon_gpu_in_aperture(s, co);
             c->cb_offset = co;
         }
     }

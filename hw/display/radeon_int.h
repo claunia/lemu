@@ -361,6 +361,7 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d,
                       uint32_t n);
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
                 bool write);
+bool radeon_gpu_in_aperture(RadeonState *s, uint32_t addr);
 bool radeon_3d_mm_read(RadeonState *s, hwaddr addr, unsigned size,
                        uint32_t *val);
 bool radeon_3d_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
