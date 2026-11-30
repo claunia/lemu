@@ -996,8 +996,13 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
     },
     [VGA_ATI] = {
         .opt_name = "ati",
-        .name = "ATI VGA",
+        .name = "ATI VGA (Rage 128)",
         .class_names = { "ati-vga" },
+    },
+    [VGA_RADEON] = {
+        .opt_name = "radeon",
+        .name = "ATI Radeon (R100 and R200)",
+        .class_names = { "radeon" },
     },
     [VGA_NVIDIA_QUADRO2] = {
         .opt_name = "quadro2",

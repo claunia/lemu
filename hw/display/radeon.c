@@ -1908,6 +1908,7 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     }
 #endif
 
+    s->default_rom = dev->romfile == NULL;
     if (s->model) {
         s->chip = radeon_find_alias(s->model);
         if (!s->chip) {
@@ -1939,6 +1940,28 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
                      s->subsys_vendor ?: PCI_VENDOR_ID_ATI);
         pci_set_word(dev->config + PCI_SUBSYSTEM_ID,
                      s->subsys_id ?: s->chip->subsys_id);
+    }
+
+    if (s->chip->flags & RADEON_PM_CAP) {
+        /* the ES1000 has PCI power management 1.1, D1 and D2 */
+        int pm_cap = pci_pm_init(dev, 0x50, errp);
+
+        if (pm_cap < 0) {
+            return;
+        }
+        pci_set_word(dev->config + pm_cap + PCI_PM_PMC,
+                     PCI_PM_CAP_VER_1_1 | PCI_PM_CAP_D1 | PCI_PM_CAP_D2);
+        pci_set_word(dev->wmask + pm_cap + PCI_PM_CTRL,
+                     PCI_PM_CTRL_STATE_MASK);
+    }
+    if (s->dev_id == PCI_DEVICE_ID_ATI_RADEON_ES1000) {
+        /* its 128 KiB ROM, and the values of HP's and IBM's boards */
+        if (dev->romsize == UINT32_MAX) {
+            dev->romsize = 128 * KiB;
+        }
+        pci_set_byte(dev->config + PCI_CACHE_LINE_SIZE, 0x10);
+        pci_set_byte(dev->config + PCI_LATENCY_TIMER, 0x40);
+        pci_set_byte(dev->config + PCI_MIN_GNT, 0x08);
     }
 
     if (s->vga.vram_size_mb < 16) {
@@ -2020,6 +2043,16 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     dev->config[PCI_INTERRUPT_PIN] = 1;
     timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, radeon_vga_vblank_irq,
                   s);
+}
+
+bool radeon_has_default_rom(PCIDevice *dev)
+{
+    return RADEON(dev)->default_rom;
+}
+
+void radeon_reg_write(PCIDevice *dev, uint32_t addr, uint32_t val)
+{
+    radeon_mm_write(RADEON(dev), addr, val, 4);
 }
 
 static void radeon_vga_reset(DeviceState *dev)
