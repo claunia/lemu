@@ -196,6 +196,14 @@ bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
     if (!pitch || !cpp || xbyte >= pitch) {
         return false;
     }
+    /*
+     * Rows too short for a macro tile (the small mipmap levels of a tiled
+     * texture) are only micro tiled, or not at all, as the 3D engine reads
+     * them (radeon_3d_tile_offset())
+     */
+    if ((tile & 1) && pitch < (tile & 2 ? 128 : 256)) {
+        tile &= ~1;
+    }
     if (!tile) {
         *offset = (uint64_t)y * pitch + xbyte;
         return true;
@@ -205,7 +213,7 @@ bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
          * In bytes, the same for every pixel size: ATI's Windows 98 OpenGL
          * driver uploads 16 bit textures micro tiled
          */
-        if (pitch & (tile & 1 ? 127 : 31)) {
+        if ((tile & 1) && (pitch & 127)) {
             return false;
         }
         if (tile & 1) {
@@ -763,7 +771,13 @@ static bool radeon_2d_clip(const ATI2DCtx *ctx, QemuRect *vis_src,
     vis_src->y = ctx->src.y + (vis_dst->y - ctx->dst.y);
     vis_src->width = vis_dst->width;
     vis_src->height = vis_dst->height;
-    if (!ctx->src_clip) {
+    /*
+     * A blit that takes nothing from the source (a PATCOPY fill with the
+     * source still set to a rectangle in memory) is not cut by where the
+     * last source was: Windows 98 fills its desktop that way, with
+     * SRC_X and SRC_Y left at (48, 28)
+     */
+    if (!ctx->src_clip || !radeon_2d_uses_src(ctx)) {
         return true;
     }
     /* SRC_SC_BOTTOM_RIGHT is exclusive too */

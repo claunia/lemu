@@ -6571,6 +6571,42 @@ static void ati_rv100_gart(void)
     qtest_quit(qts);
 }
 
+/*
+ * A PATCOPY fill with the source still a rectangle in memory (as Windows
+ * 98's ATI driver fills its desktop) is not cut by the source scissor
+ * from where the last source was.
+ */
+static void ati_radeon_fill_src_clip(void)
+{
+    const uint64_t mmio = IA64_RV100_MMIO_BASE;
+    QTestState *qts;
+
+    qts = qtest_init("-machine ia64-vpc,nvram=none -m 256M -S "
+                     "-vga ati -global ati-vga.model=rv100");
+    qtest_memset(qts, IA64_RV100_FB_BASE, 0, 4096);
+    qtest_writel(qts, mmio + ATI_DST_PITCH_OFFSET, (4096 / 64) << 22);
+    qtest_writel(qts, mmio + ATI_SC_TOP_LEFT, 0);
+    qtest_writel(qts, mmio + ATI_SC_BOTTOM_RIGHT, (16U << 16) | 1024);
+    qtest_writel(qts, mmio + ATI_SRC_SC_BOTTOM_RIGHT, (16U << 16) | 64);
+    qtest_writel(qts, mmio + ATI_DP_CNTL, ATI_DST_LTR_TTB);
+    qtest_writel(qts, mmio + ATI_DP_GUI_MASTER_CNTL,
+                 ATI_GMC_DST_PITCH | ATI_GMC_SRC_CLIPPING |
+                 ATI_GMC_DST_CLIPPING | ATI_GMC_BRUSH_SOLID |
+                 ATI_GMC_DST_32BPP | ATI_GMC_SRC_COLOR |
+                 ATI_GMC_ROP3_PATCOPY | ATI_GMC_DP_SRC_RECT |
+                 ATI_GMC_CLR_CMP_DIS | ATI_GMC_WR_MSK_DIS);
+    qtest_writel(qts, mmio + ATI_DP_BRUSH_FRGD_CLR, 0x00008080);
+    qtest_writel(qts, mmio + ATI_SRC_X, 48);
+    qtest_writel(qts, mmio + ATI_SRC_Y, 0);
+    qtest_writel(qts, mmio + ATI_DST_X, 0);
+    qtest_writel(qts, mmio + ATI_DST_Y, 0);
+    qtest_writel(qts, mmio + ATI_DST_HEIGHT, 1);
+    qtest_writel(qts, mmio + ATI_DST_WIDTH, 64);
+    g_assert_cmphex(qtest_readl(qts, IA64_RV100_FB_BASE + 63 * 4), ==,
+                    0x00008080);
+    qtest_quit(qts);
+}
+
 static void ati_radeon_2d_copy(QTestState *qts, uint32_t source,
                                uint32_t destination, unsigned int width)
 {
@@ -13934,6 +13970,8 @@ int main(int argc, char **argv)
         qtest_add_func("/display/pci/ati-rv100-endian-scratch-rop",
                        ati_rv100_endian_scratch_rop);
         qtest_add_func("/display/pci/ati-rv100-gart", ati_rv100_gart);
+        qtest_add_func("/display/pci/ati-radeon-fill-src-clip",
+                       ati_radeon_fill_src_clip);
         qtest_add_func("/display/pci/ati-radeon-2d-gart",
                        ati_radeon_2d_gart);
         qtest_add_func("/display/pci/ati-radeon-2d-live-migration",
