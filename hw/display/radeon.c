@@ -43,6 +43,11 @@
 #define CRTC_OFFSET_MASK                0x07fffff8U
 #define CRTC_OFFSET_GUI_TRIG_OFFSET     BIT(30)
 #define CRTC_OFFSET_LOCK                BIT(31)
+#define CRTC_TILE_LINE_MASK             0xfU
+#define CRTC_TILE_EN                    BIT(15)
+#define SURF_TILE_MODE(info)            extract32(info, 16, 2)
+#define SURF_TILE_COLOR_MACRO           0
+#define SURF_TILE_COLOR_BOTH            1
 #define PLL_INDEX_MASK                  0x0000003f
 #define PLL_DIV_SEL_MASK                0x00000300
 #define PLL_INDEX_CNTL_MASK             (PLL_INDEX_MASK | PLL_WR_EN | \
@@ -238,6 +243,10 @@ static bool radeon_surface(RadeonState *s, int n, uint32_t *lo, uint32_t *hi,
     uint32_t lower = s->mmregs[base / 4] & 0x07fffc00;
     uint32_t upper = s->mmregs[(base + 4) / 4] | 0x3ff;
 
+    /* SURF_TRANSLATION_DIS turns all of them off */
+    if (s->regs.surface_cntl & SURF_TRANSLATION_DIS) {
+        return false;
+    }
     upper &= 0x07ffffff;
     if (!s->mmregs[(base + 4) / 4] || upper <= lower ||
         lower >= s->vga.vram_size) {
@@ -527,6 +536,131 @@ static void radeon_surface_write(RadeonState *s, hwaddr addr, uint64_t data,
     if (radeon_surface(s, n, &lo, &hi, &xm)) {
         radeon_vram_reswap(s, lo, hi, nxm, xm);
     }
+    radeon_surface_update(s);
+}
+
+/*
+ * SURF_TRANSLATION_DIS changes: the surfaces go back to the swap outside
+ * them (off), or come out of it (on).
+ */
+static void radeon_surfaces_reswap(RadeonState *s, bool on)
+{
+    int nxm = radeon_nonsurf_xm(s);
+    uint32_t lo, hi;
+    int n, xm;
+
+    for (n = 0; n < ATI_SURFACES; n++) {
+        if (radeon_surface(s, n, &lo, &hi, &xm)) {
+            if (on) {
+                radeon_vram_reswap(s, lo, hi, nxm, xm);
+            } else {
+                radeon_vram_reswap(s, lo, hi, xm, nxm);
+            }
+        }
+    }
+}
+
+/*
+ * A surface with a pitch in SURFACE_INFO is tiled: the CPU writes and
+ * reads it as linear rows of that pitch, which the chip spreads over its
+ * tiles as the 2D engine and the display find them (DST_TILE, CRTC_TILE_EN).
+ * Each tiled surface gets an aperture over the frame buffer BAR that does
+ * this; the byte order there is that of the swap model, as elsewhere.
+ */
+static bool radeon_surf_aper_offset(RadeonSurfAper *a, hwaddr addr,
+                                    uint32_t *off)
+{
+    uint32_t rel = addr;
+    uint64_t tiled;
+
+    /* an access that goes on past the surface reaches plain memory */
+    if (addr > a->hi - a->lo) {
+        *off = a->lo + addr;
+        return a->lo + addr < a->s->vga.vram_size;
+    }
+    if (!radeon_tile_offset(a->lo, a->pitch, 4, a->tile, rel % a->pitch,
+                            rel / a->pitch, &tiled) ||
+        a->lo + tiled > a->hi) {
+        return false;
+    }
+    *off = a->lo + tiled;
+    return true;
+}
+
+static uint64_t radeon_surf_aper_read(void *opaque, hwaddr addr,
+                                      unsigned int size)
+{
+    RadeonSurfAper *a = opaque;
+    uint64_t value = 0;
+    uint32_t off;
+
+    for (unsigned int i = 0; i < size; i++) {
+        uint8_t byte = 0xff;
+
+        if (radeon_surf_aper_offset(a, addr + i, &off)) {
+            byte = a->s->vga.vram_ptr[off];
+        }
+        value |= (uint64_t)byte << (i * 8);
+    }
+    return value;
+}
+
+static void radeon_surf_aper_write(void *opaque, hwaddr addr, uint64_t value,
+                                   unsigned int size)
+{
+    RadeonSurfAper *a = opaque;
+    uint32_t off;
+
+    for (unsigned int i = 0; i < size; i++) {
+        if (radeon_surf_aper_offset(a, addr + i, &off)) {
+            a->s->vga.vram_ptr[off] = value >> (i * 8);
+            memory_region_set_dirty(&a->s->vga.vram, off, 1);
+        }
+    }
+}
+
+static const MemoryRegionOps radeon_surf_aper_ops = {
+    .read = radeon_surf_aper_read,
+    .write = radeon_surf_aper_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
+/* the apertures follow the surface registers */
+void radeon_surface_update(RadeonState *s)
+{
+    memory_region_transaction_begin();
+    for (int n = 0; n < ATI_SURFACES; n++) {
+        RadeonSurfAper *a = &s->surf_aper[n];
+        uint32_t info = s->mmregs[(SURFACE0_INFO + n * 0x10) / 4];
+        uint32_t lo, hi;
+        int xm;
+        bool on = radeon_surface(s, n, &lo, &hi, &xm) && (info & 0xffff);
+
+        switch (SURF_TILE_MODE(info)) {
+        case SURF_TILE_COLOR_MACRO:
+            a->tile = 1;
+            break;
+        case SURF_TILE_COLOR_BOTH:
+            a->tile = 3;
+            break;
+        default:
+            /* depth buffer tiling: not modelled, the CPU sees it as is */
+            on = false;
+            break;
+        }
+        if (on) {
+            a->lo = lo;
+            a->hi = hi;
+            a->pitch = (info & 0xffff) * 16;
+            memory_region_set_size(&a->mr, (uint64_t)hi - lo + 1);
+            memory_region_set_address(&a->mr, lo);
+            trace_radeon_surface_tiled(n, lo, hi, a->pitch, a->tile);
+        }
+        memory_region_set_enabled(&a->mr, on);
+    }
+    memory_region_transaction_commit();
 }
 
 static void radeon_vga_switch_mode(RadeonState *s)
@@ -1044,6 +1178,13 @@ static void radeon_crtc_commit_offset(RadeonState *s)
     }
     s->regs.crtc_offset &= ~CRTC_OFFSET_GUI_TRIG_OFFSET;
     pitch_changed = s->crtc_pitch_active != s->regs.crtc_pitch;
+    if (s->crtc_tile_line_active !=
+        (s->regs.crtc_offset_cntl & CRTC_TILE_LINE_MASK)) {
+        /* the tile row of a tiled pan comes with its offset */
+        s->crtc_tile_line_active = s->regs.crtc_offset_cntl &
+                                   CRTC_TILE_LINE_MASK;
+        qemu_console_hw_invalidate(s->vga.con);
+    }
     if (!pitch_changed &&
         s->crtc_offset_active == (s->regs.crtc_offset & CRTC_OFFSET_MASK)) {
         return;
@@ -1768,10 +1909,12 @@ static void radeon_update_default_pitch_offset(RadeonState *s)
     if (!(s->regs.dp_gui_master_cntl & GMC_SRC_PITCH_OFFSET_CNTL)) {
         s->regs.src_offset = s->regs.default_offset;
         s->regs.src_pitch = s->regs.default_pitch;
+        s->regs.src_tile = s->regs.default_tile & 1;
     }
     if (!(s->regs.dp_gui_master_cntl & GMC_DST_PITCH_OFFSET_CNTL)) {
         s->regs.dst_offset = s->regs.default_offset;
         s->regs.dst_pitch = s->regs.default_pitch;
+        s->regs.dst_tile = s->regs.default_tile;
     }
 }
 
@@ -1997,16 +2140,33 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             radeon_tcl_write(s, addr, data);
         }
         break;
-    case SURFACE_CNTL:
+    case SURFACE_CNTL ... SURFACE_CNTL + 3:
     {
         int xm = radeon_nonsurf_xm(s);
+        uint32_t value = s->regs.surface_cntl;
+        bool toggle;
 
-        trace_radeon_reg_store(addr, data);
-        s->regs.surface_cntl = data;
-        radeon_nonsurf_reswap(s, xm, radeon_nonsurf_xm(s));
+        radeon_reg_write_offs(&value, addr - SURFACE_CNTL, data, size);
+        trace_radeon_reg_store(SURFACE_CNTL, value);
+        toggle = (value ^ s->regs.surface_cntl) & SURF_TRANSLATION_DIS;
+        if (toggle) {
+            /*
+             * The surfaces go off or on: their memory goes to the swap
+             * outside them, and back once all is in the new one.
+             */
+            radeon_surfaces_reswap(s, false);
+            s->regs.surface_cntl = value | SURF_TRANSLATION_DIS;
+            radeon_nonsurf_reswap(s, xm, radeon_nonsurf_xm(s));
+            s->regs.surface_cntl = value;
+            radeon_surfaces_reswap(s, true);
+        } else {
+            s->regs.surface_cntl = value;
+            radeon_nonsurf_reswap(s, xm, radeon_nonsurf_xm(s));
+        }
         if (s->mode == EXT_MODE) {
             s->vga.big_endian_fb = radeon_big_endian_fb(s);
         }
+        radeon_surface_update(s);
         break;
     }
     case CRTC_H_TOTAL_DISP ... CRTC_H_TOTAL_DISP + 3:
@@ -2078,6 +2238,12 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             break;
         }
         s->regs.crtc_offset = value;
+        if (s->crtc_tile_line_active !=
+            (s->regs.crtc_offset_cntl & CRTC_TILE_LINE_MASK)) {
+            s->crtc_tile_line_active = s->regs.crtc_offset_cntl &
+                                       CRTC_TILE_LINE_MASK;
+            qemu_console_hw_invalidate(s->vga.con);
+        }
         if (s->crtc_offset_active != (value & CRTC_OFFSET_MASK) ||
             s->crtc_pitch_active != s->regs.crtc_pitch) {
             radeon_vis_unpin(s);
@@ -2101,6 +2267,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
          * OFFSET_LOCK is that of CRTC_OFFSET and may be written here too;
          * GUI_TRIG_OFFSET reads here but is read only.
          */
+        uint32_t old = s->regs.crtc_offset_cntl;
         uint32_t value = (s->regs.crtc_offset_cntl &
                           ~(CRTC_OFFSET_LOCK | CRTC_OFFSET_GUI_TRIG_OFFSET)) |
                          (s->regs.crtc_offset & CRTC_OFFSET_LOCK);
@@ -2111,6 +2278,24 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
                                      CRTC_OFFSET_GUI_TRIG_OFFSET);
         s->regs.crtc_offset = (s->regs.crtc_offset & ~CRTC_OFFSET_LOCK) |
                               (value & CRTC_OFFSET_LOCK);
+        if ((old ^ value) & CRTC_TILE_EN) {
+            qemu_console_hw_invalidate(s->vga.con);
+        }
+        /*
+         * CRTC_TILE_LINE, the row in the tile row where a tiled pan
+         * starts, goes with the offset: at once, or with a flip that
+         * waits for the vertical blank.
+         */
+        if ((old ^ value) & CRTC_TILE_LINE_MASK) {
+            if (!radeon_crtc_enabled(s) ||
+                !(s->regs.crtc_offset & (CRTC_OFFSET_LOCK |
+                                         CRTC_OFFSET_GUI_TRIG_OFFSET))) {
+                s->crtc_tile_line_active = value & CRTC_TILE_LINE_MASK;
+                qemu_console_hw_invalidate(s->vga.con);
+            } else {
+                s->regs.crtc_offset |= CRTC_OFFSET_GUI_TRIG_OFFSET;
+            }
+        }
         if (!radeon_crtc_enabled(s)) {
             /* without the CRTC an unlocked flip takes effect at once */
             radeon_crtc_commit_offset(s);
@@ -2576,12 +2761,68 @@ static void radeon_graphic_invalidate(void *opaque)
     s->vga.hw_ops->invalidate(&s->vga);
 }
 
+/*
+ * Tiled scanout (CRTC_TILE_EN): CRTC_OFFSET gives the tile and the
+ * position in it where the display starts, unswizzled, CRTC_TILE_LINE the
+ * row in the tile row; the display reads the rows of macro tiles of the
+ * pitch, as the 2D engine writes them with DST_TILE.
+ */
+static void radeon_scanout_prepare(VGACommonState *vga)
+{
+    RadeonState *s = container_of(vga, RadeonState, vga);
+
+    s->scanout.cpp = DIV_ROUND_UP(vga->get_bpp(vga), 8);
+    s->scanout.pitch = vga->params.line_offset;
+    s->scanout.base = s->crtc_offset_active;
+    s->scanout.start_line = s->crtc_tile_line_active & CRTC_TILE_LINE_MASK;
+    s->scanout.start_tile = (s->scanout.base >> 11) -
+        (s->scanout.start_line >> 3) * (s->scanout.pitch >> 8);
+}
+
+static uint64_t radeon_scanout_map(VGACommonState *vga, uint32_t address,
+                                   uint32_t *length)
+{
+    RadeonState *s = container_of(vga, RadeonState, vga);
+    uint32_t pitch = s->scanout.pitch;
+    uint32_t base = s->scanout.base;
+    unsigned int start_line = s->scanout.start_line;
+    uint32_t x, y;
+    uint64_t offset;
+
+    if (!pitch || address < base) {
+        if (address < base) {
+            *length = MIN(*length, base - address);
+        }
+        return UINT64_MAX;
+    }
+    x = (address - base) % pitch;
+    y = (address - base) / pitch;
+    *length = MIN(*length, pitch - x);
+    x += base & 255;
+    y += start_line;
+    *length = MIN(*length, 64 - (x & 63));
+    if (!radeon_tile_offset(s->scanout.start_tile << 11, pitch,
+                            s->scanout.cpp, 1, x, y, &offset)) {
+        return UINT64_MAX;
+    }
+    offset += base & ~0x7ffU;
+    offset -= (uint64_t)(start_line >> 3) * pitch * 8;
+    return offset;
+}
+
 static bool radeon_graphic_update(void *opaque)
 {
     RadeonState *s = opaque;
+    bool complete;
 
     radeon_cursor_update(s);
-    return s->vga.hw_ops->gfx_update(&s->vga);
+    s->vga.scanout_map = (s->regs.crtc_offset_cntl & CRTC_TILE_EN) &&
+                         s->mode == EXT_MODE && s->vga.get_bpp(&s->vga) >= 8 ?
+                         radeon_scanout_map : NULL;
+    s->vga.scanout_prepare = radeon_scanout_prepare;
+    complete = s->vga.hw_ops->gfx_update(&s->vga);
+    s->vga.scanout_map = NULL;
+    return complete;
 }
 
 static void radeon_graphic_text_update(void *opaque, uint32_t *text)
@@ -2729,6 +2970,15 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     memory_region_init(&s->linear_aper, OBJECT(dev), "radeon-linear-aperture0",
                        s->linear_aper_sz);
     memory_region_add_subregion(&s->linear_aper, 0, &vga->vram);
+    for (int n = 0; n < ATI_SURFACES; n++) {
+        RadeonSurfAper *a = &s->surf_aper[n];
+
+        a->s = s;
+        memory_region_init_io(&a->mr, OBJECT(dev), &radeon_surf_aper_ops, a,
+                              "radeon-tiled-surface", vga->vram_size);
+        memory_region_set_enabled(&a->mr, false);
+        memory_region_add_subregion_overlap(&s->linear_aper, 0, &a->mr, 1);
+    }
 
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->linear_aper);
     pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
@@ -2815,6 +3065,7 @@ static void radeon_vga_reset(DeviceState *dev)
     s->regs.cur_color1 = 0;
     s->crtc_offset_active = 0;
     s->crtc_pitch_active = 0;
+    s->crtc_tile_line_active = 0;
     s->crtc_frame_start_ns = 0;
     s->crtc_event_line = 0;
     s->crtc_frame = 0;
@@ -2858,6 +3109,7 @@ static void radeon_vga_reset(DeviceState *dev)
     memset(&s->tcl, 0, sizeof(s->tcl));
     s->vis_pin = false;
     s->vga.big_endian_fb = s->vga.default_endian_fb;
+    radeon_surface_update(s);
     /*
      * The PLL dividers are a 27 MHz reference / 12, as on many Radeons, so
      * drivers that work out the clocks from them don't divide by zero.

@@ -77,6 +77,19 @@ static int radeon_sc_coord(uint16_t value)
     return value & BIT(15) ? -(value & 0x3fff) : value & 0x3fff;
 }
 
+/*
+ * A surface as the engine reaches it: in the video memory at base, or
+ * elsewhere (the GART, AGP or the bus) at GPU address base, linear or
+ * tiled (DST_TILE, the tile bit of SRC_PITCH_OFFSET).
+ */
+typedef struct RadeonSurf2D {
+    bool vram;
+    bool need_swap;
+    uint32_t base;
+    uint32_t stride;
+    unsigned int tile;
+} RadeonSurf2D;
+
 typedef struct {
     RadeonState *s;
     VGACommonState *vga;
@@ -117,30 +130,214 @@ typedef struct {
     uint32_t src_offset;
     /* for a one line source: 0 marks transparent pixels */
     const uint8_t *src_mask;
+
+    /*
+     * A surface is tiled or outside the video memory: the pixels go
+     * through radeon_2d_px_read() and radeon_2d_px_write().
+     */
+    bool general;
+    RadeonSurf2D dsurf;
+    RadeonSurf2D ssurf;
 } ATI2DCtx;
 
+/*
+ * The offset from base of byte xbyte of row y of a surface of pitch bytes,
+ * tiled as tile says: bit 0 macro tiles, bit 1 micro tiles. Byte
+ * coordinates keep the layout the same for every pixel size. A macro tile
+ * is 2 KB, eight rows of 256 bytes whose 64 byte pieces the banks
+ * interleave; base, the surface's offset, gives the bank of its first tile.
+ * Micro tiles are two rows of 16 bytes, for 32 bit pixels only.
+ */
+bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
+                        unsigned int tile, uint32_t xbyte, uint32_t y,
+                        uint64_t *offset)
+{
+    uint64_t address;
+
+    if (!pitch || !cpp || xbyte >= pitch) {
+        return false;
+    }
+    if (!tile) {
+        *offset = (uint64_t)y * pitch + xbyte;
+        return true;
+    }
+    if (tile & 2) {
+        if (cpp != 4 || (pitch & 127)) {
+            return false;
+        }
+        if (tile & 1) {
+            address = (((uint64_t)y >> 4) * (pitch >> 7) +
+                       (xbyte >> 7)) << 11;
+            address |= (((y >> 3) ^ (xbyte >> 7)) & 1U) << 10;
+            address |= (((y >> 4) ^ (xbyte >> 6)) & 1U) << 9;
+            address |= (((y >> 2) ^ (xbyte >> 6)) & 1U) << 8;
+            address |= (((y >> 3) ^ (xbyte >> 5)) & 1U) << 7;
+            address |= ((y >> 1) & 1U) << 6;
+            address |= ((xbyte >> 4) & 1U) << 5;
+            address |= (y & 1U) << 4;
+            address |= xbyte & 15;
+        } else {
+            address = (uint64_t)(y >> 1) * pitch * 2 +
+                      (uint64_t)(xbyte >> 4) * 32 +
+                      (y & 1) * 16 + (xbyte & 15);
+        }
+    } else {
+        if ((pitch & 255) || cpp == 3) {
+            return false;
+        }
+        address = (((uint64_t)y >> 3) * (pitch >> 8) +
+                   (xbyte >> 8)) << 11;
+        address |= (((y >> 2) ^ (xbyte >> 8) ^ (base >> 11)) & 1U) << 10;
+        address |= (((y >> 3) ^ (xbyte >> 7)) & 1U) << 9;
+        address |= (((y >> 1) ^ (xbyte >> 7)) & 1U) << 8;
+        address |= (((y >> 2) ^ (xbyte >> 6)) & 1U) << 7;
+        address |= (y & 1U) << 6;
+        address |= xbyte & 63;
+    }
+    *offset = address;
+    return true;
+}
+
+static void radeon_2d_surf(RadeonState *s, RadeonSurf2D *sf, uint32_t addr,
+                           uint32_t stride, unsigned int tile)
+{
+    sf->vram = radeon_2d_vram_offset(s, addr, &sf->base);
+    if (!sf->vram) {
+        sf->base = addr;
+    }
+    sf->stride = stride;
+    sf->tile = tile;
+    /* the video memory keeps the order of the swap there, the rest LE */
+    sf->need_swap = HOST_BIG_ENDIAN !=
+                    (sf->vram && radeon_vram_xm(s, sf->base) != 0);
+}
+
+/* where pixel (x, y) of a surface is: a VRAM offset or a GPU address */
+static bool radeon_2d_px_addr(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
+                              int x, int y, uint64_t *addr)
+{
+    unsigned int bypp = ctx->bpp / 8;
+    uint64_t rel;
+
+    if (x < 0 || y < 0 || x > 0x3fff || y > 0x3fff ||
+        !radeon_tile_offset(sf->base, sf->stride, bypp, sf->tile, x * bypp,
+                            y, &rel)) {
+        return false;
+    }
+    *addr = sf->base + rel;
+    if (sf->vram) {
+        return *addr + bypp <= ctx->vga->vram_size;
+    }
+    return *addr + bypp - 1 <= UINT32_MAX;
+}
+
+static uint32_t radeon_2d_swap(const ATI2DCtx *ctx, bool swap, uint32_t v)
+{
+    unsigned int bypp = ctx->bpp / 8;
+
+    if (swap) {
+        v = (bypp == 4 ? bswap32(v) : bypp == 2 ? bswap16(v) : v);
+    }
+    return v;
+}
+
+static uint32_t radeon_2d_px_read(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
+                                  int x, int y)
+{
+    unsigned int bypp = ctx->bpp / 8;
+    uint8_t buf[8] = { 0 };
+    uint64_t a;
+
+    if (!radeon_2d_px_addr(ctx, sf, x, y, &a)) {
+        return 0;
+    }
+    if (sf->vram) {
+        memcpy(buf, ctx->vga->vram_ptr + a, bypp);
+    } else {
+        radeon_gpu_rw(ctx->s, a, buf, bypp, false);
+    }
+    return radeon_2d_swap(ctx, sf->need_swap, ldn_he_p(buf, bypp));
+}
+
+static void radeon_2d_px_write(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
+                               int x, int y, uint32_t v)
+{
+    unsigned int bypp = ctx->bpp / 8;
+    uint8_t buf[8];
+    uint64_t a;
+
+    if (!radeon_2d_px_addr(ctx, sf, x, y, &a)) {
+        return;
+    }
+    stn_he_p(buf, bypp, radeon_2d_swap(ctx, sf->need_swap, v));
+    if (sf->vram) {
+        memcpy(ctx->vga->vram_ptr + a, buf, bypp);
+    } else {
+        radeon_gpu_rw(ctx->s, a, buf, bypp, true);
+    }
+}
+
+/*
+ * Before a general blit touches anything: is every pixel of r that it may
+ * use mapped? A pixel that mask leaves out is not touched. The chip checks
+ * its page table entries first, so a blit through a bad one draws nothing.
+ */
+static bool radeon_2d_check(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
+                            const QemuRect *r, const uint8_t *mask,
+                            int mask_x, bool write)
+{
+    unsigned int bypp = ctx->bpp / 8;
+    uint64_t page = UINT64_MAX;
+    uint64_t a;
+    int x, y;
+
+    for (y = r->y; y < r->y + r->height; y++) {
+        for (x = r->x; x < r->x + r->width; x++) {
+            if (mask && !mask[mask_x + x - r->x]) {
+                continue;
+            }
+            if (!radeon_2d_px_addr(ctx, sf, x, y, &a)) {
+                return false;
+            }
+            if (sf->vram || (a >> 12 == page && (a + bypp - 1) >> 12 == page)) {
+                continue;
+            }
+            if (!radeon_gpu_mapped(ctx->s, a, bypp, write)) {
+                return false;
+            }
+            page = (a + bypp - 1) >> 12 == a >> 12 ? a >> 12 : UINT64_MAX;
+        }
+    }
+    return true;
+}
+
+/*
+ * The video memory a blit wrote, for the display and migration. A tiled
+ * rectangle has its rows in the tile rows around it.
+ */
 static void radeon_set_dirty(const ATI2DCtx *ctx, const QemuRect *rect)
 {
     VGACommonState *vga = ctx->vga;
     unsigned int bypp = ctx->bpp / 8;
-    hwaddr dirty_start = ctx->dst_offset + rect->x * bypp +
-                         rect->y * ctx->dst_stride;
-    hwaddr dirty_end = dirty_start + rect->width * bypp +
-                       (rect->height - 1) * ctx->dst_stride;
-    /*
-     * The blit may be outside of the visible screen (e.g. virtual desktops.)
-     * Dirty only the intersection of the visible screen and the blit.
-     */
-    hwaddr vis_start = vga->vbe_start_addr * 4;
-    hwaddr vis_end = vis_start + vga->vbe_regs[VBE_DISPI_INDEX_YRES] *
-                       vga->vbe_line_offset;
-    hwaddr start = MAX(vis_start, dirty_start);
-    hwaddr end = MIN(vis_end, dirty_end);
+    const RadeonSurf2D *sf = &ctx->dsurf;
+    uint64_t start, end;
 
+    if (rect->width <= 0 || rect->height <= 0 || !sf->vram) {
+        return;
+    }
+    if (sf->tile) {
+        start = sf->base + (uint64_t)(rect->y & ~15) * sf->stride;
+        end = sf->base + (uint64_t)((rect->y + rect->height - 1) | 15) *
+                         sf->stride + sf->stride;
+    } else {
+        start = sf->base + (uint64_t)rect->y * sf->stride + rect->x * bypp;
+        end = start + (uint64_t)(rect->height - 1) * sf->stride +
+              rect->width * bypp;
+    }
     DPRINTF("%p %u rop: %x\n", vga->vram_ptr, vga->vbe_start_addr,
             ctx->rop3 >> 16);
-
-    if (rect->width > 0 && rect->height > 0 && start < end) {
+    end = MIN(end, vga->vram_size);
+    if (start < end) {
         memory_region_set_dirty(&vga->vram, start, end - start);
     }
 }
@@ -195,10 +392,13 @@ static void setup_2d_blt_ctx(RadeonState *s, ATI2DCtx *ctx)
     ctx->clr_cmp_clr_dst = s->regs.clr_cmp_clr_dst;
     ctx->clr_cmp_mask = s->regs.clr_cmp_mask;
     ctx->color_compare = radeon_color_compare_on(ctx->clr_cmp_cntl);
-    ctx->dst_offset = radeon_fb_offset(s, s->regs.dst_offset);
+    radeon_2d_surf(s, &ctx->dsurf, s->regs.dst_offset, s->regs.dst_pitch,
+                   s->regs.dst_tile);
+    radeon_2d_surf(s, &ctx->ssurf, s->regs.src_offset, s->regs.src_pitch,
+                   s->regs.src_tile);
+    ctx->dst_offset = ctx->dsurf.base;
     /* pixels are kept in the order of the swap at their address */
-    ctx->need_swap = HOST_BIG_ENDIAN !=
-                     (radeon_vram_xm(s, ctx->dst_offset) != 0);
+    ctx->need_swap = ctx->dsurf.need_swap;
 
     /* the bottom right edges of the scissors are exclusive on the Radeon */
     ctx->scissor.x = sc_left;
@@ -223,9 +423,11 @@ static void setup_2d_blt_ctx(RadeonState *s, ATI2DCtx *ctx)
     ctx->src.y = (ctx->top_to_bottom ?
                  s->regs.src_y : s->regs.src_y + 1 - ctx->dst.height);
     ctx->src_stride = s->regs.src_pitch;
-    ctx->src_offset = radeon_fb_offset(s, s->regs.src_offset);
+    ctx->src_offset = ctx->ssurf.base;
     ctx->src_bits = s->vga.vram_ptr + ctx->src_offset;
     ctx->src_mask = NULL;
+    /* the source counts when the blit uses it: radeon_2d_do_blt() */
+    ctx->general = !ctx->dsurf.vram || ctx->dsurf.tile;
     DPRINTF("%d %d %d, %d %d %d, (%d,%d) -> (%d,%d) %dx%d %c %c\n",
             s->regs.src_offset, s->regs.dst_offset, s->regs.default_offset,
             ctx->src_stride, ctx->dst_stride, s->regs.default_pitch,
@@ -426,24 +628,40 @@ static bool radeon_2d_uses_src(const ATI2DCtx *ctx)
 }
 
 /* Any ROP3, brush, colour compare and write mask, for one pixel */
-static void rop_pixel(const ATI2DCtx *ctx, int x, int y, const uint8_t *src)
+static void rop_pixel_value(const ATI2DCtx *ctx, int x, int y, bool has_src,
+                            uint32_t s)
 {
     uint8_t rop = ctx->rop3 >> 16;
-    uint8_t *dst = ctx->dst_bits + y * ctx->dst_stride + x * (ctx->bpp / 8);
-    uint32_t p = 0, s = 0, d, r;
+    uint8_t *dst = NULL;
+    uint32_t p = 0, d, r;
 
     if (rop3_uses_pat(rop) && !get_pattern(ctx, x, y, &p)) {
         return;
     }
-    if (src) {
-        s = get_pixel(ctx, src);
+    if (ctx->general) {
+        d = radeon_2d_px_read(ctx, &ctx->dsurf, x, y);
+    } else {
+        dst = ctx->dst_bits + y * ctx->dst_stride + x * (ctx->bpp / 8);
+        d = get_pixel(ctx, dst);
     }
-    d = get_pixel(ctx, dst);
+    if (!has_src) {
+        s = 0;
+    }
     if (ctx->color_compare && !color_compare(ctx, &s, d)) {
         return;
     }
     r = rop3(rop, p, s, d) & ctx->pix_mask;
-    put_pixel(ctx, dst, (r & ctx->write_mask) | (d & ~ctx->write_mask));
+    r = (r & ctx->write_mask) | (d & ~ctx->write_mask);
+    if (ctx->general) {
+        radeon_2d_px_write(ctx, &ctx->dsurf, x, y, r);
+    } else {
+        put_pixel(ctx, dst, r);
+    }
+}
+
+static void rop_pixel(const ATI2DCtx *ctx, int x, int y, const uint8_t *src)
+{
+    rop_pixel_value(ctx, x, y, src != NULL, src ? get_pixel(ctx, src) : 0);
 }
 
 /*
@@ -455,22 +673,30 @@ static void rop_blt(const ATI2DCtx *ctx, const QemuRect *dst,
                     const QemuRect *src, bool use_src)
 {
     unsigned int bypp = ctx->bpp / 8;
+    bool src_general = use_src && !ctx->host_data_active &&
+                       (!ctx->ssurf.vram || ctx->ssurf.tile);
     int i, j, x, y;
 
     for (j = 0; j < dst->height; j++) {
         y = ctx->top_to_bottom ? j : dst->height - 1 - j;
         for (i = 0; i < dst->width; i++) {
-            const uint8_t *sp = NULL;
+            uint32_t sv = 0;
 
             x = ctx->left_to_right ? i : dst->width - 1 - i;
             if (use_src) {
                 if (ctx->src_mask && !ctx->src_mask[src->x + x]) {
                     continue;
                 }
-                sp = ctx->src_bits + (src->y + y) * ctx->src_stride +
-                     (src->x + x) * bypp;
+                if (src_general) {
+                    sv = radeon_2d_px_read(ctx, &ctx->ssurf, src->x + x,
+                                           src->y + y);
+                } else {
+                    sv = get_pixel(ctx, ctx->src_bits +
+                                   (src->y + y) * ctx->src_stride +
+                                   (src->x + x) * bypp);
+                }
             }
-            rop_pixel(ctx, dst->x + x, dst->y + y, sp);
+            rop_pixel_value(ctx, dst->x + x, dst->y + y, use_src, sv);
         }
     }
 }
@@ -587,7 +813,7 @@ static void radeon_2d_copy(const ATI2DCtx *ctx, const QemuRect *vis_src,
     }
 }
 
-static bool radeon_2d_do_blt(const ATI2DCtx *ctx, uint8_t use_pixman,
+static bool radeon_2d_do_blt(ATI2DCtx *ctx, uint8_t use_pixman,
                              QemuRect *vis_dst)
 {
     QemuRect vis_src;
@@ -607,25 +833,41 @@ static bool radeon_2d_do_blt(const ATI2DCtx *ctx, uint8_t use_pixman,
         /* Nothing is visible, completely clipped */
         return false;
     }
-    if (!radeon_2d_in_vram(ctx, ctx->dst_offset, ctx->dst_stride, vis_dst,
-                           "dst")) {
-        return false;
-    }
     DPRINTF("dst: (%d,%d) %dx%d -> vis_dst: (%d,%d) %dx%d\n",
             ctx->dst.x, ctx->dst.y, ctx->dst.width, ctx->dst.height,
             vis_dst->x, vis_dst->y, vis_dst->width, vis_dst->height);
 
     use_src = radeon_2d_uses_src(ctx);
-    if (use_src) {
-        if (!ctx->src_stride) {
-            qemu_log_mask(LOG_GUEST_ERROR, "Zero source pitch\n");
+    if (use_src && !ctx->src_stride) {
+        qemu_log_mask(LOG_GUEST_ERROR, "Zero source pitch\n");
+        return false;
+    }
+    if (use_src && !ctx->host_data_active &&
+        (!ctx->ssurf.vram || ctx->ssurf.tile)) {
+        ctx->general = true;
+    }
+    if (ctx->general) {
+        /* tiled, or through the GART: every pixel finds its own address */
+        if (!radeon_2d_check(ctx, &ctx->dsurf, vis_dst, ctx->src_mask,
+                             vis_src.x, true) ||
+            (use_src && !ctx->host_data_active &&
+             !radeon_2d_check(ctx, &ctx->ssurf, &vis_src, NULL, 0, false))) {
+            qemu_log_mask(LOG_GUEST_ERROR, "radeon_2d: blit to 0x%x from "
+                          "0x%x is not all mapped\n", ctx->dsurf.base,
+                          ctx->ssurf.base);
             return false;
         }
-        if (!ctx->host_data_active &&
-            !radeon_2d_in_vram(ctx, ctx->src_offset, ctx->src_stride,
-                               &vis_src, "src")) {
-            return false;
-        }
+        rop_blt(ctx, vis_dst, &vis_src, use_src);
+        return true;
+    }
+    if (!radeon_2d_in_vram(ctx, ctx->dst_offset, ctx->dst_stride, vis_dst,
+                           "dst")) {
+        return false;
+    }
+    if (use_src && !ctx->host_data_active &&
+        !radeon_2d_in_vram(ctx, ctx->src_offset, ctx->src_stride,
+                           &vis_src, "src")) {
+        return false;
     }
 
     solid = ctx->brush_type >= BRUSH_TYPE_SOLID;
@@ -733,9 +975,16 @@ static void radeon_2d_line_pixel(const ATI2DCtx *ctx, int x, int y,
     qemu_rect_init(&r, x, y, 1, 1);
     if (x < ctx->scissor.x || x >= ctx->scissor.x + ctx->scissor.width ||
         y < ctx->scissor.y || y >= ctx->scissor.y + ctx->scissor.height ||
-        x < 0 || y < 0 || ctx->dst_offset >= ctx->vga->vram_size ||
-        ctx->dst_offset + (uint64_t)y * ctx->dst_stride + (x + 1) * bypp >
-        ctx->vga->vram_size) {
+        x < 0 || y < 0) {
+        return;
+    }
+    if (ctx->general) {
+        if (!radeon_2d_check(ctx, &ctx->dsurf, &r, NULL, 0, true)) {
+            return;
+        }
+    } else if (ctx->dst_offset >= ctx->vga->vram_size ||
+               ctx->dst_offset + (uint64_t)y * ctx->dst_stride +
+               (x + 1) * bypp > ctx->vga->vram_size) {
         return;
     }
     rop_pixel(ctx, x, y, NULL);
@@ -798,7 +1047,8 @@ void radeon_2d_line(RadeonState *s, uint32_t end)
             y += sy;
         }
     }
-    radeon_set_dirty(&ctx, &box);    radeon_2d_complete(s);
+    radeon_set_dirty(&ctx, &box);
+    radeon_2d_complete(s);
 }
 
 /*

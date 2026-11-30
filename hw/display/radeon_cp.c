@@ -214,6 +214,62 @@ static uint32_t radeon_gpu_translate(RadeonState *s, uint32_t addr,
     return left;
 }
 
+/*
+ * Where the 2D engine finds a surface: in the video memory, at *off, or
+ * outside it, through the GART, AGP or on the bus. An offset below the size
+ * of the video memory that neither the frame buffer range nor the GART or
+ * AGP takes stays a video memory offset, as the engine has always taken
+ * it (drivers give offsets before they set MC_FB_LOCATION). Other addresses
+ * only go out to the bus once the driver has turned the PCI GART on; until
+ * then the engine leaves them alone.
+ */
+bool radeon_2d_vram_offset(RadeonState *s, uint32_t gpu_addr, uint32_t *off)
+{
+    uint32_t start;
+
+    if (radeon_gpu_vram_offset(s, gpu_addr, off)) {
+        return true;
+    }
+    if (((s->cp.aic_cntl & AIC_GART_EN) &&
+         gpu_addr >= s->cp.aic_lo_addr && gpu_addr <= s->cp.aic_hi_addr) ||
+        radeon_range(s->cp.mc_agp_location, gpu_addr, &start)) {
+        return false;
+    }
+    if (!(s->cp.aic_cntl & AIC_GART_EN) || !s->cp.mc_fb_location_set ||
+        gpu_addr < s->vga.vram_size) {
+        *off = gpu_addr;
+        return true;
+    }
+    return false;
+}
+
+/* whether [addr, addr + len) is all there, without touching it */
+bool radeon_gpu_mapped(RadeonState *s, uint32_t addr, uint32_t len,
+                       bool write)
+{
+    while (len) {
+        bool vram;
+        dma_addr_t a;
+        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a);
+
+        if (!n) {
+            return false;
+        }
+        n = MIN(n, len);
+        if (vram ? n > s->vga.vram_size - a :
+            !address_space_access_valid(pci_get_address_space(&s->dev), a, n,
+                                        write, MEMTXATTRS_UNSPECIFIED)) {
+            return false;
+        }
+        if ((uint64_t)addr + n > UINT32_MAX + UINT64_C(1)) {
+            return false;
+        }
+        addr += n;
+        len -= n;
+    }
+    return true;
+}
+
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
                 bool write)
 {
@@ -485,16 +541,29 @@ static bool radeon_cp_bitblt(RadeonState *s, uint8_t op, const uint32_t *d,
 {
     RadeonCPSettings st;
     uint32_t i, extra = op == CP3_CNTL_TRANS_BITBLT ? 3 : 0;
+    uint32_t mono;
 
     if (!radeon_cp_settings(d, n, &st)) {
         return false;
     }
-    i = st.dwords + radeon_cp_mono_dwords(st.gui);
+    /*
+     * The source colours of a monochrome source come after the settings;
+     * Xorg leaves them out of a BITBLT_MULTI that only uses the brush. A
+     * packet of rectangles has room for them or not, never both.
+     */
+    mono = radeon_cp_mono_dwords(st.gui);
+    if (mono && n >= st.dwords + extra + 3 &&
+        !((n - st.dwords - extra) % 3)) {
+        mono = 0;
+    }
+    i = st.dwords + mono;
     if (n < i + extra + 3 || (n - i - extra) % 3) {
         return false;
     }
     radeon_cp_settings_apply(s, d, &st);
-    radeon_cp_mono_apply(s, st.gui, d + st.dwords);
+    if (mono) {
+        radeon_cp_mono_apply(s, st.gui, d + st.dwords);
+    }
     if (extra) {
         radeon_cp_reg(s, CLR_CMP_CNTL, d[i++]);
         radeon_cp_reg(s, CLR_CMP_CLR_SRC, d[i++]);

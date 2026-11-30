@@ -224,6 +224,16 @@ typedef struct RadeonAos {
 #define ATI_TCL_VECTORS 0x200
 #define ATI_TCL_SCALARS 0x200
 #define ATI_AOS_MAX 16
+#define ATI_SURFACES 8
+
+/* a tiled surface as the CPU sees it, linear, over the frame buffer BAR */
+typedef struct RadeonSurfAper {
+    MemoryRegion mr;
+    struct RadeonState *s;
+    uint32_t lo, hi;    /* the video memory it covers */
+    uint32_t pitch;
+    unsigned int tile;  /* as DST_TILE: 1 macro, 3 macro and micro */
+} RadeonSurfAper;
 
 /* the memory of the transform and lighting engine, and its write ports */
 typedef struct RadeonTCLState {
@@ -277,6 +287,20 @@ struct RadeonState {
     bool vis_pin;
     uint32_t vis_lo, vis_hi;
     int vis_xm;
+    /*
+     * The CPU's view of the surfaces that are tiled: an aperture over each
+     * of them that turns its linear addresses into tiled ones
+     */
+    RadeonSurfAper surf_aper[ATI_SURFACES];
+    /* the tile row that CRTC_OFFSET_CNTL gives the display, and its scan */
+    uint8_t crtc_tile_line_active;
+    struct {
+        uint32_t base;
+        uint32_t pitch;
+        uint32_t start_tile;
+        unsigned int cpp;
+        unsigned int start_line;
+    } scanout;
     uint32_t *mmregs;   /* registers that are only stored */
     /*
      * The display's clock and scan: the PLL dividers in use (PPLL_REF_DIV
@@ -306,11 +330,17 @@ void radeon_tcl_write(RadeonState *s, uint32_t addr, uint32_t val);
 void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
                      unsigned int size);
 
-#define ATI_SURFACES 8
 
 uint32_t radeon_fb_offset(RadeonState *s, uint32_t gpu_addr);
 int radeon_vram_xm(RadeonState *s, uint32_t off);
 bool radeon_gpu_vram_offset(RadeonState *s, uint32_t gpu_addr, uint32_t *off);
+bool radeon_2d_vram_offset(RadeonState *s, uint32_t gpu_addr, uint32_t *off);
+bool radeon_gpu_mapped(RadeonState *s, uint32_t addr, uint32_t len,
+                       bool write);
+bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
+                        unsigned int tile, uint32_t xbyte, uint32_t y,
+                        uint64_t *offset);
+void radeon_surface_update(RadeonState *s);
 void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d,
                       uint32_t n);
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
