@@ -1,3 +1,5 @@
+.. Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+
 .. _system-target-ia64:
 
 IA-64 System emulator
@@ -136,7 +138,7 @@ IOCB timeouts include time spent waiting in the queue.  Target autosense,
 per-command autosense suppression, initiator IDs, queue depth and execution
 throttle settings are supported.  Queued requests and deadlines migrate.
 The 82559 Flash aperture contains no Flash storage.
-``-vga ati`` places an ATI adapter at ``03:00.0``.
+``-vga ati`` places an ATI Rage 128 Pro (``ati-vga``) at ``03:00.0``.
 
 HP zx2000 device layout
 -----------------------
@@ -146,7 +148,8 @@ with one CPU.  RAM ranges from 512 MiB to 8 GiB, with a 1 GiB default.
 The model maps up to 1 GiB below the PCI aperture and the remainder at 4 GiB.
 
 Its four zx1 roots start at buses 00, 80, a0, and c0 on ropes 0, 4, 5,
-and 6.  Fixed devices are Radeon RV100 at ``00:00.0``, NEC USB at
+and 6.  Fixed devices are a Radeon RV100 (the ``radeon`` device) at
+``00:00.0``, NEC USB at
 ``a0:01.0`` through ``a0:01.2``, CMD649 IDE at ``a0:02.0``, and Intel
 82540EM Ethernet at ``a0:03.0``.  The default NIC model is ``e1000``.
 The NEC model exposes five EHCI ports and two OHCI companions.
@@ -169,8 +172,8 @@ HP zx6000 device layout
 The zx6000 exposes zx1 roots at buses 00, 20, 40, 60, 80, and c0.  Its fixed
 devices are NEC USB at ``00:01.0`` through ``00:01.2``, CMD649 IDE at
 ``00:02.0``, Intel 82550 at ``00:03.0``, LSI53C1030 at ``20:01.0`` and
-``20:01.1``, BCM5701 at ``20:02.0``, and Radeon RV100 at ``80:00.0``.  The
-NEC controller exposes five EHCI ports and two OHCI companions with 3+2 ports.
+``20:01.1``, BCM5701 at ``20:02.0``, and a Radeon RV100 (the ``radeon``
+device) at ``80:00.0``.  The NEC controller exposes five EHCI ports and two OHCI companions with 3+2 ports.
 The 82550 Flash aperture contains no Flash storage.
 
 HP Integrity rx2660
@@ -185,7 +188,7 @@ so ``maxcpus`` must equal ``cpus``.
 
 RAM ranges from 1 GiB to 32 GiB, with an 8 GiB default.  Default devices are
 five PCI/PCI-X roots with ACPI UIDs 0, 0x200, 0x300, 0x600, and 0x700,
-RN50/ES1000 VGA, two NEC OHCI functions and one EHCI function, an LSI SAS1068,
+RN50/ES1000 VGA (the ``radeon`` device), two NEC OHCI functions and one EHCI function, an LSI SAS1068,
 and two BCM5704 functions.  The MIO exposes zx2 IDs and four IOMMU contexts
 selected through rope-group mappings.  The IOMMU translation engine and
 PCI/PCI-X root adapters reuse zx1 behavior.  All rope groups initially use
@@ -240,7 +243,14 @@ defaults to ``bcm5704``.
 Graphics coverage
 -----------------
 
-The ATI models support high-color/true-color scanout and VBE modes.
+Two devices emulate the ATI cards.  ``ati-vga`` is the Rage 128 Pro
+(``-vga ati``; the i2000 and the ia64 virtual platform).  ``radeon`` is the
+R100 generation: the RV100 of the zx2000 and zx6000, the Radeon 7500
+(RV200) and the ES1000 of the rx2660 (``-vga radeon``, ``-device radeon``,
+with ``model=rv100``, ``rv200`` or ``es1000``).  ``ati-vga`` no longer takes
+the Radeon models; asking it for one fails and names the ``radeon`` device.
+
+Both support high-color/true-color scanout and VBE modes.
 The HP bridge supplies matching ATI COMBIOS metadata in the legacy ROM shadow
 and the default PCI option ROM, and initializes the default Radeon memory and
 system clocks and CRT connection flags consistently with those tables.
@@ -259,25 +269,26 @@ Native ATI scanout preserves the legacy VGA register bank.  Snapshots from
 implementations that overwrite this bank require the guest to reinitialize
 its VGA mode after restore.
 
-ATI 2D supports Bresenham lines, monochrome and color brushes, and Rage128
-stretch blits.  Rage128 trapezoids use an integer-coordinate approximation.
-Line and trapezoid setup registers retain their programmed values after drawing.
-Rage128 stretch uses replication or generic bilinear filtering in the
-destination pixel format.  Radeon tiled 2D and scanout support macrotiles in
-8-, 16- and 32-bit formats, plus 32-bit destination microtiles.  Rage128 tiled
-2D accesses are unimplemented and leave destination memory unchanged; tiled
-scanout returns zero pixel data.  Guests using Rage128 must select linear
-framebuffers for rendering and display.
+The Rage 128 2D engine supports Bresenham lines, monochrome and color
+brushes (tiled brushes too), packed 24-bit pixels, stretch blits, and
+trapezoids, which use an integer-coordinate approximation.  Line and
+trapezoid setup registers retain their programmed values after drawing.
+Stretch uses replication or generic bilinear filtering in the destination
+pixel format.  Its CCE ring and indirect buffers run the 2D packets.
+Rage 128 tiled 2D accesses are unimplemented and leave destination memory
+unchanged; tiled scanout returns zero pixel data.  Guests using the Rage 128
+must select linear framebuffers for rendering and display.  ``ati-vga``
+migration streams before version 11 do not load.
 
-Radeon CPU accesses through aperture 0 use the configured color-surface tile
-mapping, consistently with 2D rendering and scanout.  Surface registers are
-preserved across migration.  ATI migration formats before version 9 omit
-surface registers; guests must reinitialize tiled surfaces after restore.
+Radeon tiled 2D and scanout support macrotiles in 8-, 16- and 32-bit formats,
+plus 32-bit destination microtiles.  Radeon CPU accesses through aperture 0 use
+the configured color-surface tile mapping, consistently with 2D rendering and
+scanout.  Surface registers are preserved across migration.
 
 PLL atomic requests complete immediately, and the primary CRTC timer follows
 the programmed pixel clock.  PLL settling and synchronization to vertical
-sync are not modeled.  MONID GPIO participates in DDC, and GUI idle completion
-latches its interrupt status.
+sync are not modeled.  On the Rage 128 the MONID GPIO carries DDC, and GUI
+idle completion latches its interrupt status.
 
 Quadro2 supports NV10/NV15 PFB tile regions in scanout and 2D DMA.  Long FIFO
 streams yield between commands and resume without reporting a hardware fault
