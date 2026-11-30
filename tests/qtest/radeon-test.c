@@ -8,6 +8,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "libqos/pci.h"
 #include "hw/pci/pci_regs.h"
 #include "pci-boot.h"
@@ -210,6 +211,375 @@ static void test_subsys(void)
     stop(&t);
 }
 
+/* Migration: a running card is saved and comes back as it was */
+
+#define MC_FB_LOCATION      0x0148
+#define CRTC_GEN_CNTL       0x0050
+#define CRTC_H_TOTAL_DISP   0x0200
+#define CRTC_V_TOTAL_DISP   0x0208
+#define CRTC_VLINE_CRNT_VLINE 0x0210
+#define CRTC_OFFSET         0x0224
+#define CRTC_PITCH          0x022c
+#define SURFACE_CNTL        0x0b00
+#define SURFACE0_LOWER      0x0b04
+#define SURFACE0_UPPER      0x0b08
+#define SURFACE0_INFO       0x0b0c
+#define CP_RB_BASE          0x0700
+#define CP_RB_CNTL          0x0704
+#define CP_RB_RPTR          0x0710
+#define CP_RB_WPTR          0x0714
+#define CP_CSQ_CNTL         0x0740
+#define CSQ_APER_INDIRECT   0x1300
+#define SCRATCH_REG0        0x15e0
+#define SCRATCH_REG1        0x15e4
+#define PP_MISC             0x1c14
+#define RB3D_CNTL           0x1c3c
+#define RB3D_COLOROFFSET    0x1c40
+#define RE_WIDTH_HEIGHT     0x1c44
+#define RB3D_COLORPITCH     0x1c48
+#define SE_CNTL             0x1c4c
+#define SE_COORD_FMT        0x1c50
+#define SE_CNTL_STATUS      0x2140
+#define RE_TOP_LEFT         0x26c0
+#define TCL_VECTOR_INDX     0x2200
+#define TCL_VECTOR_DATA     0x2204
+#define R100_SE_VPORT_XSCALE    0x1d98
+#define R100_TCL_MATRIX_SELECT_0 0x225c
+#define R100_TCL_MATRIX_SELECT_1 0x2260
+#define R200_SE_VAP_CNTL        0x2080
+#define R200_SE_VTX_FMT_0       0x2088
+#define R200_SE_VTX_FMT_1       0x208c
+#define R200_SE_TCL_OUTPUT_FMT_0 0x2090
+#define R200_SE_VPORT_XSCALE    0x2098
+#define R200_SE_VTE_CNTL        0x20b0
+#define R200_TCL_MATRIX_SEL_0   0x2230
+#define R200_PP_TXCBLEND_0      0x2f00
+#define R200_PP_TXCBLEND2_0     0x2f04
+#define R200_PP_TXABLEND_0      0x2f08
+#define R200_PP_TXABLEND2_0     0x2f0c
+
+#define CRTC_EXT_DISP_EN    0x01000000
+#define CRTC_EN             0x02000000
+#define CRTC_PIX_WIDTH_32   0x00000600
+#define SWP_16BPP           0x00100000
+#define SWP_32BPP           0x00200000
+#define CSQ_PRIBM_INDBM     (4u << 28)
+#define RB_NO_UPDATE        (1u << 27)
+
+#define MIG_W           64      /* the screen, and the 3D colour buffer */
+#define MIG_H           32
+#define MIG_SURFACE     0x200000
+#define MIG_MARKER      0x300000
+#define MIG_CB          0x400000
+#define MIG_VB          0x480000
+#define MIG_RING        0x500000
+#define MIG_HEAVY       6       /* draws whose cost is more than a slice */
+
+static uint32_t f2u(float f)
+{
+    uint32_t u;
+
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+static void fbw(Ctx *t, QPCIBar fb, uint32_t off, uint32_t v)
+{
+    qpci_io_writel(t->dev, fb, off, v);
+}
+
+static uint32_t fbr(Ctx *t, QPCIBar fb, uint32_t off)
+{
+    return qpci_io_readl(t->dev, fb, off);
+}
+
+static char *mig_screendump(QTestState *qts, const char *dir,
+                            const char *name)
+{
+    char *path = g_build_filename(dir, name, NULL);
+    char *contents;
+    gsize len;
+
+    qtest_qmp_assert_success(qts, "{'execute':'screendump','arguments':"
+                             " {'filename':%s}}", path);
+    g_assert_true(g_file_get_contents(path, &contents, &len, NULL));
+    g_assert_true(g_str_has_prefix(contents, "P6\n64 32\n255\n"));
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_free(path);
+    return contents;
+}
+
+static void mig_wait(QTestState *qts)
+{
+    for (;;) {
+        QDict *r = qtest_qmp_assert_success_ref(qts,
+                                                "{'execute':'query-migrate'}");
+        const char *st = qdict_get_try_str(r, "status");
+
+        if (st && !strcmp(st, "completed")) {
+            qobject_unref(r);
+            return;
+        }
+        g_assert_true(!st || (strcmp(st, "failed") &&
+                              strcmp(st, "cancelled")));
+        qobject_unref(r);
+        g_usleep(1000);
+    }
+}
+
+/* loads n vectors of four floats at addr, all but the last 'less' */
+static void mig_vectors(Ctx *t, int addr, const float *v, int n, int less)
+{
+    reg(t, TCL_VECTOR_INDX, addr | 1 << 16);
+    for (int i = 0; i < n * 4 - less; i++) {
+        reg(t, TCL_VECTOR_DATA, f2u(v[i]));
+    }
+}
+
+/*
+ * The TCL with identity matrices and a 64 x 64 viewport, as in
+ * radeon-3d-test, but for the last two floats of the last matrix, which
+ * come after the migration.
+ */
+static void mig_tcl_state(Ctx *t, bool r200)
+{
+    static const float ident[16] = {
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
+    };
+    static const float vport[6] = { 32, 32, 32, 32, 0.5f, 0.5f };
+
+    reg(t, RB3D_COLOROFFSET, MIG_CB);
+    reg(t, RB3D_COLORPITCH, MIG_W);
+    reg(t, RE_TOP_LEFT, 0);
+    reg(t, RE_WIDTH_HEIGHT, (MIG_W - 1) | (MIG_W - 1) << 16);
+    reg(t, RB3D_CNTL, 6 << 10);                 /* ARGB8888, no depth */
+    reg(t, PP_MISC, 0);
+    if (r200) {
+        reg(t, SE_COORD_FMT, 3);
+        reg(t, SE_CNTL, (3 << 1) | (3 << 3) | (2 << 8) | (2 << 10));
+        reg(t, PP_CNTL, 1 << 12);
+        reg(t, R200_PP_TXCBLEND_0, 4 << 10);
+        reg(t, R200_PP_TXCBLEND2_0, 1 << 16);
+        reg(t, R200_PP_TXABLEND_0, 4 << 10);
+        reg(t, R200_PP_TXABLEND2_0, 1 << 16);
+        reg(t, R200_SE_VAP_CNTL, 1);
+        reg(t, SE_CNTL_STATUS, 0);
+        reg(t, R200_SE_TCL_OUTPUT_FMT_0, 1 | 2 | 3 << 11);
+        reg(t, R200_SE_VTE_CNTL, 0x3f);
+        for (int i = 0; i < 6; i++) {
+            reg(t, R200_SE_VPORT_XSCALE + i * 4, f2u(vport[i]));
+        }
+        reg(t, R200_TCL_MATRIX_SEL_0, 0);
+        reg(t, R200_TCL_MATRIX_SEL_0 + 4, 0);
+        reg(t, R200_TCL_MATRIX_SEL_0 + 8, 1);
+        reg(t, R200_SE_VTX_FMT_0, 1 | 2 | 3 << 11);
+        reg(t, R200_SE_VTX_FMT_1, 0);
+        mig_vectors(t, 0x80, ident, 4, 0);
+        mig_vectors(t, 0x84, ident, 4, 2);
+    } else {
+        reg(t, PP_CNTL, 0);
+        reg(t, SE_CNTL_STATUS, 0);
+        reg(t, SE_CNTL, (3 << 1) | (3 << 3) | (2 << 8) | (2 << 10) |
+            (3 << 24));
+        reg(t, SE_COORD_FMT, 1 << 16);
+        for (int i = 0; i < 6; i++) {
+            reg(t, R100_SE_VPORT_XSCALE + i * 4, f2u(vport[i]));
+        }
+        reg(t, R100_TCL_MATRIX_SELECT_0, 1 | 2 << 16);
+        reg(t, R100_TCL_MATRIX_SELECT_1, 0);
+        mig_vectors(t, 0, ident, 4, 0);
+        mig_vectors(t, 4, ident, 4, 0);
+        mig_vectors(t, 8, ident, 4, 2);
+    }
+}
+
+/*
+ * A running card is migrated in the middle of everything: a mode on the
+ * screen with its PLL programmed, a surface with its own swap and the
+ * visible buffer kept in another order than the memory around it, the
+ * ring stopped with work left in its read-ahead FIFO, a packet half
+ * written to the indirect PIO aperture and a TCL vector half loaded.
+ * The screen must look the same, the memory must not be reordered again,
+ * and everything must go on where it stopped.
+ */
+static void test_migration(const void *data)
+{
+    const char *model = data;
+    bool r200 = !strcmp(model, "rv280");
+    static const float pos[3][4] = {
+        { -0.5f, -0.5f, 0, 1 }, { 0.5f, -0.5f, 0, 1 }, { -0.5f, 0.5f, 0, 1 }
+    };
+    g_autofree char *dir = g_dir_make_tmp("radeon-migration-XXXXXX", NULL);
+    g_autofree char *file = g_build_filename(dir, "state", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", file);
+    g_autofree char *before = NULL;
+    g_autofree char *after = NULL;
+    uint32_t ring = 0, vb[3 * 8];
+    QPCIBar fb, vga;
+    QOSState *dst;
+    Ctx t, d;
+
+    t.qs = pci_boot("-S -vga none -device radeon,model=%s,addr=04.0", model);
+    t.qts = t.qs->qts;
+    t.bus = t.qs->pcibus;
+    t.dev = qpci_device_find(t.bus, QPCI_DEVFN(4, 0));
+    g_assert(t.dev);
+    qpci_device_enable(t.dev);
+    fb = qpci_iomap(t.dev, 0, NULL);
+    t.mmio = qpci_iomap(t.dev, 2, NULL);
+    vga = qpci_legacy_iomap(t.dev, 0x3c0);
+
+    /* the frame buffer at GPU address 0 */
+    reg(&t, MC_FB_LOCATION, 0x00ff0000);
+    mig_tcl_state(&t, r200);
+
+    /* a 64 x 32 mode of 32 bit pixels, and the PLL programmed */
+    for (int y = 0; y < MIG_H; y++) {
+        for (int x = 0; x < MIG_W; x++) {
+            fbw(&t, fb, (y * MIG_W + x) * 4,
+                0xff000000 | (x * 4) << 16 | (y * 8) << 8 | 0x40);
+        }
+    }
+    reg(&t, CRTC_H_TOTAL_DISP, (MIG_W / 8 - 1) << 16 | 15);
+    reg(&t, CRTC_V_TOTAL_DISP, (MIG_H - 1) << 16 | 39);
+    reg(&t, CRTC_OFFSET, 0);
+    reg(&t, CRTC_PITCH, MIG_W / 8);
+    reg(&t, CRTC_GEN_CNTL, CRTC_EXT_DISP_EN | CRTC_EN | CRTC_PIX_WIDTH_32);
+    qpci_io_readb(t.dev, vga, 0x1a);
+    qpci_io_writeb(t.dev, vga, 0, 0x20);
+    reg(&t, CLOCK_CNTL_INDEX, PPLL_REF_DIV | PLL_WR_EN);
+    reg(&t, CLOCK_CNTL_DATA, PPLL_ATOMIC_UPDATE | 0x1c);
+    reg(&t, CLOCK_CNTL_INDEX, PPLL_REF_DIV);
+
+    /* a surface with the 32 bit swap */
+    reg(&t, SURFACE0_INFO, SWP_32BPP);
+    reg(&t, SURFACE0_LOWER, MIG_SURFACE);
+    reg(&t, SURFACE0_UPPER, MIG_SURFACE + 0xfffff);
+    fbw(&t, fb, MIG_SURFACE, 0xaabbccdd);
+    fbw(&t, fb, MIG_MARKER, 0x11223344);
+
+    /* half of 3D_LOAD_VBPNTR through the indirect PIO aperture */
+    reg(&t, CSQ_APER_INDIRECT, 0xc0000000 | 3 << 16 | 0x2f << 8);
+    reg(&t, CSQ_APER_INDIRECT, 2);
+    reg(&t, CSQ_APER_INDIRECT, 4 | 4 << 8 | 4 << 16 | 4 << 24);
+
+    /*
+     * The ring: draws of no vertices that cost a slice of work together,
+     * then a scratch register. The CP reads it all into its FIFO and
+     * stops after the first slice.
+     */
+    for (int i = 0; i < MIG_HEAVY; i++) {
+        fbw(&t, fb, MIG_RING + ring++ * 4, 0xc0000000 | 0x35 << 8);
+        fbw(&t, fb, MIG_RING + ring++ * 4, 0xffffu << 16);
+    }
+    fbw(&t, fb, MIG_RING + ring++ * 4, SCRATCH_REG0 >> 2);
+    fbw(&t, fb, MIG_RING + ring++ * 4, 0x600df00d);
+    reg(&t, SCRATCH_REG0, 0);
+    reg(&t, CP_RB_BASE, MIG_RING);
+    reg(&t, CP_RB_CNTL, 8 | RB_NO_UPDATE);      /* 512 dwords */
+    reg(&t, CP_CSQ_CNTL, CSQ_PRIBM_INDBM);
+    reg(&t, CP_RB_WPTR, ring);
+    g_assert_cmphex(rd(&t, CP_RB_RPTR), ==, ring);
+    g_assert_cmphex(rd(&t, SCRATCH_REG0), ==, 0);
+
+    /*
+     * The swap outside the surfaces: the marker is reordered, the visible
+     * buffer stays as it is (pinned) and the surface keeps its own.
+     */
+    reg(&t, SURFACE_CNTL, SWP_16BPP);
+    g_assert_cmphex(fbr(&t, fb, MIG_MARKER), ==, 0x22114433);
+    g_assert_cmphex(fbr(&t, fb, MIG_SURFACE), ==, 0xaabbccdd);
+    g_assert_cmphex(fbr(&t, fb, 4), ==, 0xff040040);
+    g_assert_cmphex(rd(&t, SCRATCH_REG0), ==, 0);
+    before = mig_screendump(t.qts, dir, "before.ppm");
+
+    qtest_qmp_assert_success(t.qts, "{'execute':'migrate','arguments':"
+                             " {'uri':%s}}", uri);
+    mig_wait(t.qts);
+    g_free(t.dev);
+    qtest_shutdown(t.qs);
+
+    dst = pci_boot("-S -vga none -device radeon,model=%s,addr=04.0 "
+                   "-incoming defer", model);
+    d.qs = dst;
+    d.qts = dst->qts;
+    d.bus = dst->pcibus;
+    d.dev = qpci_device_find(d.bus, QPCI_DEVFN(4, 0));
+    g_assert(d.dev);
+    d.mmio = t.mmio;
+    qtest_qmp_assert_success(d.qts, "{'execute':'migrate-incoming',"
+                             " 'arguments':{'uri':%s}}", uri);
+    mig_wait(d.qts);
+    g_assert_cmpint(g_unlink(file), ==, 0);
+
+    /* the screen, the memory and the registers as they were */
+    after = mig_screendump(d.qts, dir, "after.ppm");
+    g_assert_cmpmem(before, MIG_W * MIG_H * 3 + 13,
+                    after, MIG_W * MIG_H * 3 + 13);
+    g_assert_cmphex(fbr(&d, fb, MIG_MARKER), ==, 0x22114433);
+    g_assert_cmphex(fbr(&d, fb, MIG_SURFACE), ==, 0xaabbccdd);
+    g_assert_cmphex(fbr(&d, fb, 4), ==, 0xff040040);
+    g_assert_cmphex(rd(&d, CRTC_PITCH), ==, MIG_W / 8);
+    g_assert_cmphex(rd(&d, SURFACE0_LOWER), ==, MIG_SURFACE);
+    g_assert_cmphex(rd(&d, SURFACE0_INFO), ==, SWP_32BPP);
+    g_assert_cmphex(rd(&d, SURFACE_CNTL), ==, SWP_16BPP);
+    reg(&d, CLOCK_CNTL_INDEX, PPLL_REF_DIV);
+    g_assert_cmphex(rd(&d, CLOCK_CNTL_DATA), ==, 0x1c);
+    g_assert_cmphex(rd(&d, CP_RB_RPTR), ==, ring);
+
+    /* the ring goes on with the work it had left */
+    g_assert_cmphex(rd(&d, SCRATCH_REG0), ==, 0);
+    qtest_qmp_assert_success(d.qts, "{'execute':'cont'}");
+    qtest_clock_step(d.qts, 1000 * 1000);
+    g_assert_cmphex(rd(&d, SCRATCH_REG0), ==, 0x600df00d);
+    /* and the frame timer with the scan */
+    qtest_clock_step(d.qts, 100 * 1000 * 1000);
+    g_assert_cmphex(rd(&d, GEN_INT_STATUS) & CRTC_VBLANK_INT, ==,
+                    CRTC_VBLANK_INT);
+
+    /* the swaps come off as they would have before */
+    reg(&d, SURFACE_CNTL, 0);
+    g_assert_cmphex(fbr(&d, fb, MIG_MARKER), ==, 0x11223344);
+    g_assert_cmphex(fbr(&d, fb, 4), ==, 0xff040040);
+    reg(&d, SURFACE0_UPPER, 0);
+    g_assert_cmphex(fbr(&d, fb, MIG_SURFACE), ==, 0xddccbbaa);
+
+    /* the TCL vector and the packet are finished, and a triangle drawn */
+    reg(&d, TCL_VECTOR_DATA, 0);
+    reg(&d, TCL_VECTOR_DATA, f2u(1));
+    for (int i = 0; i < MIG_W * MIG_W; i++) {
+        fbw(&d, fb, MIG_CB + i * 4, 0xff000000);
+    }
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < 4; k++) {
+            vb[i * 4 + k] = f2u(pos[i][k]);
+            vb[12 + i * 4 + k] = f2u(k == 1 || k == 3 ? 1 : 0);
+        }
+    }
+    for (int i = 0; i < 24; i++) {
+        fbw(&d, fb, MIG_VB + i * 4, vb[i]);
+    }
+    reg(&d, CSQ_APER_INDIRECT, MIG_VB);
+    reg(&d, CSQ_APER_INDIRECT, MIG_VB + 12 * 4);
+    if (r200) {
+        reg(&d, CSQ_APER_INDIRECT, 0xc0000000 | 0x34 << 8);
+        reg(&d, CSQ_APER_INDIRECT, 4 | 2 << 4 | 1 << 6 | 3 << 16);
+    } else {
+        reg(&d, CSQ_APER_INDIRECT, 0xc0000000 | 1 << 16 | 0x28 << 8);
+        reg(&d, CSQ_APER_INDIRECT, 1u << 31 | 1 | 2 | 4);
+        reg(&d, CSQ_APER_INDIRECT, 4 | 2 << 4 | 1 << 9 | 3 << 16);
+    }
+    /* (16,16) (48,16) (16,48) */
+    g_assert_cmphex(fbr(&d, fb, MIG_CB + (20 * MIG_W + 20) * 4), ==,
+                    0xff00ff00);
+    g_assert_cmphex(fbr(&d, fb, MIG_CB + (36 * MIG_W + 36) * 4), ==,
+                    0xff000000);
+
+    g_free(d.dev);
+    qtest_shutdown(d.qs);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -220,5 +590,7 @@ int main(int argc, char **argv)
     qtest_add_func("/radeon/sw-int", test_sw_int);
     qtest_add_func("/radeon/csq-recursion", test_csq_recursion);
     qtest_add_func("/radeon/vblank", test_vblank);
+    qtest_add_data_func("/radeon/rv100/migration", "rv100", test_migration);
+    qtest_add_data_func("/radeon/rv280/migration", "rv280", test_migration);
     return g_test_run();
 }
