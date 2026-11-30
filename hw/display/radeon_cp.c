@@ -73,7 +73,6 @@
 #define GMC_BRUSH(g)            (((g) >> 4) & 0xf)
 #define GMC_DST_TYPE(g)         (((g) >> 8) & 0xf)
 #define GMC_SRC_DT(g)           (((g) >> 12) & 3)
-#define GMC_SRC_DATATYPE2       BIT(27)     /* RV100: source type 4..7 */
 #define GMC_SRC_SOURCE(g)       (((g) >> 24) & 7)
 #define GMC_LD_BRUSH_YX         BIT(31)
 
