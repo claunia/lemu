@@ -1,6 +1,8 @@
 /*
  * ATI Rage128 Concurrent Command Engine
  *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * Register and command interfaces follow the public Linux and X.Org drivers.
@@ -254,7 +256,7 @@ static void cce_process_ring(ATIVGAState *s)
         return;
     }
     timer_del(&s->cce_timer);
-    if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF || !cce_enabled(c)) {
+    if (!cce_enabled(c)) {
         return;
     }
     mask = (1U << (order + 1)) - 1;
@@ -343,7 +345,7 @@ bool ati_cce_read(ATIVGAState *s, hwaddr addr, uint64_t *data,
     hwaddr base = addr & ~3ULL;
     uint32_t *reg, value;
 
-    if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF || (addr & 3) + size > 4) {
+    if ((addr & 3) + size > 4) {
         return false;
     }
     reg = cce_register(&s->cce, base);
@@ -366,7 +368,7 @@ bool ati_cce_write(ATIVGAState *s, hwaddr addr, uint64_t data,
     uint32_t *reg;
     uint32_t old;
 
-    if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF || (addr & 3) + size > 4) {
+    if ((addr & 3) + size > 4) {
         return false;
     }
     reg = cce_register(c, base);
@@ -420,8 +422,7 @@ int ati_cce_post_load(ATIVGAState *s)
     c->command_budget = c->blit_budget = 0;
     c->budget_exhausted = false;
     if (c->stream_count > ARRAY_SIZE(c->streams) ||
-        (c->stream_count &&
-         (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF || order >= 20))) {
+        (c->stream_count && order >= 20)) {
         return -EINVAL;
     }
     for (unsigned int i = 0; i < c->stream_count; i++) {

@@ -597,11 +597,12 @@ static void test_vga(gconstpointer data)
     qtest_quit(qts);
 }
 
-static void ati_es1000_realize(void)
+/* The ES1000 is the radeon device; ati-vga is the Rage 128 only. */
+static void radeon_es1000_realize(void)
 {
     QTestState *qts;
 
-    qts = qtest_initf("%s-vga none -device ati-vga,model=es1000",
+    qts = qtest_initf("%s-vga none -device radeon,model=es1000",
                       machine_args());
     qtest_quit(qts);
 }
@@ -13846,8 +13847,10 @@ int main(int argc, char **argv)
                        nvidia_quadro2_fifo_yield);
         qtest_add_func("/display/pci/nvidia-quadro2-tiled-scanout",
                        nvidia_quadro2_tiled_scanout);
-        qtest_add_func("/display/pci/ati-es1000-realize",
-                       ati_es1000_realize);
+        if (qtest_has_device("radeon")) {
+            qtest_add_func("/display/pci/ati-es1000-realize",
+                           radeon_es1000_realize);
+        }
         qtest_add_func("/display/pci/ati-radeon-cp-set-scissors",
                        ati_radeon_cp_set_scissors);
         qtest_add_func("/display/pci/ati-radeon-cp-palette",
