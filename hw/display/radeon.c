@@ -48,6 +48,11 @@
 #define SURF_TILE_MODE(info)            extract32(info, 16, 2)
 #define SURF_TILE_COLOR_MACRO           0
 #define SURF_TILE_COLOR_BOTH            1
+/* the R200 family codes the tiling of a surface another way */
+#define R200_SURF_TILE_NONE             0
+#define R200_SURF_TILE_COLOR_MACRO      1
+#define R200_SURF_TILE_COLOR_MICRO      2
+#define R200_SURF_TILE_COLOR_BOTH       3
 #define PLL_INDEX_MASK                  0x0000003f
 #define PLL_DIV_SEL_MASK                0x00000300
 #define PLL_INDEX_CNTL_MASK             (PLL_INDEX_MASK | PLL_WR_EN | \
@@ -638,17 +643,35 @@ void radeon_surface_update(RadeonState *s)
         int xm;
         bool on = radeon_surface(s, n, &lo, &hi, &xm) && (info & 0xffff);
 
-        switch (SURF_TILE_MODE(info)) {
-        case SURF_TILE_COLOR_MACRO:
-            a->tile = 1;
-            break;
-        case SURF_TILE_COLOR_BOTH:
-            a->tile = 3;
-            break;
-        default:
-            /* depth buffer tiling: not modelled, the CPU sees it as is */
-            on = false;
-            break;
+        if (radeon_is_r200(s)) {
+            /* 0 is no tiling: macro tiles are 1, as the X.Org driver sets */
+            switch (SURF_TILE_MODE(info)) {
+            case R200_SURF_TILE_COLOR_MACRO:
+                a->tile = 1;
+                break;
+            case R200_SURF_TILE_COLOR_MICRO:
+                a->tile = 2;
+                break;
+            case R200_SURF_TILE_COLOR_BOTH:
+                a->tile = 3;
+                break;
+            default:
+                on = false;
+                break;
+            }
+        } else {
+            switch (SURF_TILE_MODE(info)) {
+            case SURF_TILE_COLOR_MACRO:
+                a->tile = 1;
+                break;
+            case SURF_TILE_COLOR_BOTH:
+                a->tile = 3;
+                break;
+            default:
+                /* depth buffer tiling: not modelled, the CPU sees it as is */
+                on = false;
+                break;
+            }
         }
         if (on) {
             a->lo = lo;
