@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 # HP-UX 11i v3 (B.11.31) for Itanium on an HP rx2660: one Itanium 2 CPU, 4 GB RAM,
 # LSI SAS1068 disk, Broadcom BCM5704 network, ATI ES1000 graphics with CDE,
@@ -27,7 +28,7 @@ esac
 exec "$q" \
  -name "HP-UX 11.31 IA64 RX2660" \
  -M hp-rx2660,nvram=nvram.bin -m 4G \
- -vga ati -global ati-vga.guest_hwcursor=true \
+ -vga radeon -global radeon.guest_hwcursor=true \
  -use-usb-mouse-instead-of-tablet -serial mon:stdio \
  -drive file=hpux1131.qcow2,format=qcow2 \
  -drive media=cdrom,readonly=on \
