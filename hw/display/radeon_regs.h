@@ -173,6 +173,7 @@
 #define CAP1_TRIG_CNTL                          0x09c0
 #define SURFACE_CNTL                            0x0b00
 #define SURFACE0_LOWER_BOUND                    0x0b04
+#define SURFACE0_INFO                           0x0b0c
 
 #define RBBM_STATUS                             0x0e40
 
@@ -410,6 +411,7 @@
 #define PM4_BUFFER_CNTL_NONPM4                  0x00000000
 
 /* SURFACE_CNTL bit constants */
+#define SURF_TRANSLATION_DIS                    0x00000100
 #define NONSURF_AP0_SWP_16BPP                   0x00100000
 #define NONSURF_AP0_SWP_32BPP                   0x00200000
 #define NONSURF_AP1_SWP_16BPP                   0x00400000
