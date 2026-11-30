@@ -2399,6 +2399,28 @@ static void radeon_vertex_sub_add(ATIVertex *o, const ATIVertex *a,
 }
 
 /*
+ * Which of the three corners of a rectangle list's rectangle is the one
+ * between the other two: the fourth corner is across from it. Most
+ * drivers give it second (Mesa and the X drivers give the top left, the
+ * bottom left and the bottom right); ATI's Mac OS X driver gives it first,
+ * for the rectangle that clears the depth buffer.
+ */
+static int radeon_rect_corner(const ATIVertex *v)
+{
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        const ATIVertex *a = &v[(k + 1) % 3], *b = &v[(k + 2) % 3];
+
+        if ((v[k].x == a->x && v[k].y == b->y) ||
+            (v[k].x == b->x && v[k].y == a->y)) {
+            return k;
+        }
+    }
+    return 1;
+}
+
+/*
  * Transform and lighting output: from clip space to the window. The
  * perspective divide is left out for x and y, or for z, when SE_VTE_CNTL
  * says they come already divided, and the viewport is applied where it
@@ -2601,14 +2623,17 @@ static void radeon_prims(ATI3DCtx *c, int prim, ATIVertex *v, int n)
     case 8: /* rectangle list: three corners each */
         for (i = 0; i + 2 < n; i += 3) {
             ATIVertex d;
+            int k;
 
             pv[0] = &v[i];
             pv[1] = &v[i + 1];
             pv[2] = &v[i + 2];
             c->prov = radeon_prov(c, pv, 3);
-            radeon_vertex_sub_add(&d, &v[i], &v[i + 1], &v[i + 2]);
+            k = radeon_rect_corner(&v[i]);
+            radeon_vertex_sub_add(&d, &v[i + (k + 1) % 3], &v[i + k],
+                                  &v[i + (k + 2) % 3]);
             radeon_prim_tri(c, &v[i], &v[i + 1], &v[i + 2]);
-            radeon_prim_tri(c, &v[i], &v[i + 2], &d);
+            radeon_prim_tri(c, &v[i + (k + 2) % 3], &v[i + (k + 1) % 3], &d);
         }
         break;
     case 13: /* quad list */
