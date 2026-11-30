@@ -3292,6 +3292,17 @@ static int radeon_pre_save(void *opaque)
  * VBE registers that the CRTC set came with the VGA state, so the mode is
  * not set again, which would reorder the visible buffer.
  */
+/* tiled scanout: the tile line the display took with the offset */
+static const VMStateDescription vmstate_radeon_tiling = {
+    .name = "radeon/tiling",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(crtc_tile_line_active, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static int radeon_post_load(void *opaque, int version_id)
 {
     RadeonState *s = opaque;
@@ -3340,6 +3351,9 @@ static int radeon_post_load(void *opaque, int version_id)
     }
     radeon_cursor_update(s);
 
+    /* the apertures of the tiled surfaces, from their registers */
+    radeon_surface_update(s);
+
     radeon_vga_update_irq(s);
     s->vga.graphic_mode = -1;
     qemu_console_hw_invalidate(s->vga.con);
@@ -3370,6 +3384,7 @@ static const VMStateDescription vmstate_radeon = {
         &vmstate_radeon_2d,
         &vmstate_radeon_cp,
         &vmstate_radeon_tcl,
+        &vmstate_radeon_tiling,
         NULL
     },
 };
