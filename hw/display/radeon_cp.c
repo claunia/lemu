@@ -543,6 +543,15 @@ static bool radeon_cp_paint(RadeonState *s, uint8_t op, const uint32_t *d,
     if (!radeon_cp_settings(d, n, &st)) {
         return false;
     }
+    /*
+     * With no rectangles, the packet only loads the settings. ATI's
+     * Windows 98 driver sends such a CNTL_PAINT_MULTI to set up the
+     * NEXT_CHAR packets that copy a DIB to the screen line by line.
+     */
+    if (n == st.dwords) {
+        radeon_cp_settings_apply(s, d, &st);
+        return true;
+    }
     i = st.dwords + radeon_cp_mono_dwords(st.gui);
     if (n < i + 2 || (n - i) % 2) {
         return false;
