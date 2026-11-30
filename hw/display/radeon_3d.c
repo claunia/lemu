@@ -2759,9 +2759,12 @@ static void radeon_vtx_parse(ATI3DCtx *c, uint32_t fmt, uint32_t vf,
     }
     v->c[0] = v->c[1] = v->c[2] = v->c[3] = 1.0f;
     if (fmt & VTX_FPCOLOR) {
-        v->c[0] = u2f(d[i++]);
+        /* without VF_COLOR_ORDER_RGBA blue comes first, as on the R200 */
+        bool rgba = vf & VF_COLOR_ORDER_RGBA;
+
+        v->c[rgba ? 0 : 2] = u2f(d[i++]);
         v->c[1] = u2f(d[i++]);
-        v->c[2] = u2f(d[i++]);
+        v->c[rgba ? 2 : 0] = u2f(d[i++]);
     }
     if (fmt & VTX_FPALPHA) {
         v->c[3] = u2f(d[i++]);
@@ -2774,9 +2777,11 @@ static void radeon_vtx_parse(ATI3DCtx *c, uint32_t fmt, uint32_t vf,
     /* the specular alpha is the fog factor; with no fog there is none */
     v->spec[3] = 1.0f;
     if (fmt & VTX_FPSPEC) {
-        v->spec[0] = u2f(d[i++]);
+        bool rgba = vf & VF_COLOR_ORDER_RGBA;
+
+        v->spec[rgba ? 0 : 2] = u2f(d[i++]);
         v->spec[1] = u2f(d[i++]);
-        v->spec[2] = u2f(d[i++]);
+        v->spec[rgba ? 2 : 0] = u2f(d[i++]);
     }
     if (fmt & VTX_FPFOG) {
         v->spec[3] = u2f(d[i++]);
@@ -4150,8 +4155,9 @@ static void r100_tcl_in(uint32_t fmt, uint32_t vf, const uint32_t *d,
         in->col[0][k] = 1.0f;
     }
     if (fmt & VTX_FPCOLOR) {
+        /* without VF_COLOR_ORDER_RGBA blue comes first */
         for (k = 0; k < 3; k++) {
-            in->col[0][k] = u2f(d[i++]);
+            in->col[0][vf & VF_COLOR_ORDER_RGBA ? k : 2 - k] = u2f(d[i++]);
         }
     }
     if (fmt & VTX_FPALPHA) {
@@ -4163,7 +4169,7 @@ static void r100_tcl_in(uint32_t fmt, uint32_t vf, const uint32_t *d,
     in->col[1][3] = 1.0f;
     if (fmt & VTX_FPSPEC) {
         for (k = 0; k < 3; k++) {
-            in->col[1][k] = u2f(d[i++]);
+            in->col[1][vf & VF_COLOR_ORDER_RGBA ? k : 2 - k] = u2f(d[i++]);
         }
     }
     if (fmt & VTX_FPFOG) {
