@@ -130,6 +130,8 @@
 #define R200_SE_VAP_CNTL_STATUS 0x2140
 #define R200_SE_VTX_FMT_0       0x2088
 #define R200_SE_VTX_FMT_1       0x208c
+#define R200_SE_VTX_AOS_FIRST   0x20c0  /* what 3D_LOAD_VBPNTR loads */
+#define R200_SE_VTX_AOS_LAST    0x2120
 #define R200_PP_TXFILTER(n)     (0x2c00 + (n) * 0x20)
 #define R200_PP_TXFORMAT(n)     (0x2c04 + (n) * 0x20)
 #define R200_PP_TXSIZE(n)       (0x2c0c + (n) * 0x20)
@@ -332,6 +334,7 @@ typedef struct ATI3DCtx {
     int cb_fmt;
     int cb_bypp;
     int cb_tile;                /* COLOR_TILE_ENABLE, COLOR_MICROTILE_ENABLE */
+    int cb_swap;                /* COLOR_ENDIAN, as radeon_swap() takes it */
     bool cb_sys;                /* in system memory: cb_offset a GPU address */
     bool cb_drop;               /* nowhere the GPU can write to */
     int xm;                     /* byte address swap of the frame buffer */
@@ -1678,19 +1681,22 @@ static uint32_t radeon_cb_load(ATI3DCtx *c, uint32_t off)
     uint8_t b[4] = { 0 };
 
     if (!c->cb_sys) {
-        return radeon_ld(c->s->vga.vram_ptr, off, c->cb_bypp, c->xm);
+        return radeon_swap(radeon_ld(c->s->vga.vram_ptr, off, c->cb_bypp,
+                                     c->xm), c->cb_bypp, c->cb_swap);
     }
     if (c->cb_drop) {
         return 0;
     }
     radeon_gpu_rw(c->s, off, b, c->cb_bypp, false);
-    return radeon_ld(b, 0, c->cb_bypp, 0);
+    return radeon_swap(radeon_ld(b, 0, c->cb_bypp, 0), c->cb_bypp,
+                       c->cb_swap);
 }
 
 static void radeon_cb_store(ATI3DCtx *c, uint32_t off, uint32_t v)
 {
     uint8_t b[4];
 
+    v = radeon_swap(v, c->cb_bypp, c->cb_swap);
     if (!c->cb_sys) {
         radeon_st(c->s->vga.vram_ptr, off, c->cb_bypp, c->xm, v);
         c->dirty_lo = MIN(c->dirty_lo, off);
@@ -2537,11 +2543,18 @@ static void radeon_prims(ATI3DCtx *c, int prim, ATIVertex *v, int n)
         break;
     case 2: /* line list */
     case 3: /* line strip */
+    case 12: /* line loop: a strip, and back to the first vertex */
         for (i = 0; i + 1 < n; i += prim == 2 ? 2 : 1) {
             pv[0] = &v[i];
             pv[1] = &v[i + 1];
             c->prov = radeon_prov(c, pv, 2);
             radeon_prim_line(c, &v[i], &v[i + 1]);
+        }
+        if (prim == 12 && n > 2) {
+            pv[0] = &v[n - 1];
+            pv[1] = &v[0];
+            c->prov = radeon_prov(c, pv, 2);
+            radeon_prim_line(c, &v[n - 1], &v[0]);
         }
         break;
     case 4: /* triangle list */
@@ -2891,6 +2904,12 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     c->cb_pitch = pitch & 0x1ff8;
     c->cb_tile = !radeon_3d_tiling(s) ? 0 :
                  ((pitch >> 16) & 1) | (((pitch >> 17) & 1) << 1);
+    /*
+     * COLOR_ENDIAN swaps the bytes of each pixel on their way to memory:
+     * ATI's Mac OS X driver renders with the 32 bit swap, so that the CPU
+     * reads back pixels in its own byte order.
+     */
+    c->cb_swap = (pitch >> 18) & 3;
     if (!c->cb_pitch) {
         return false;
     }
@@ -3841,6 +3860,21 @@ static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
      * as many components as the array has; the ones it lacks get their
      * defaults (z 0, w 1, alpha 1), as the vertex format expects them.
      */
+    if (r200 && (fmt0 & R200_VTX_DISCRETE_FOG)) {
+        uint32_t have = 0;
+
+        /*
+         * ATI's Mac OS X driver asks for a fog coordinate but gives arrays
+         * of position and colour only: without an array for it, the fog
+         * coordinate takes no dwords of them.
+         */
+        for (a = 0; a < t->naos; a++) {
+            have += t->aos[a].size;
+        }
+        if (have < r200_vtx_dwords(fmt0, fmt1)) {
+            fmt0 &= ~R200_VTX_DISCRETE_FOG;
+        }
+    }
     nattr = r200 ? r200_vtx_attrs(fmt0, fmt1, attr) :
                    r100_vtx_attrs(fmt0, attr);
     size = r200 ? r200_vtx_dwords(fmt0, fmt1) : radeon_vtx_dwords(fmt0);
@@ -4473,6 +4507,21 @@ bool radeon_3d_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
                                ATI_PORT_DWORDS);
         return true;
     }
+    case R200_SE_VTX_AOS_FIRST ... R200_SE_VTX_AOS_LAST:
+        /*
+         * The registers that 3D_LOAD_VBPNTR loads: the number of arrays,
+         * then for each two of them their sizes and strides and their
+         * addresses. ATI's Mac OS X driver writes them itself, the
+         * number last.
+         */
+        if (!radeon_is_r200(s) || size != 4 || (addr & 3)) {
+            return false;
+        }
+        s->mmregs[addr / 4] = data;
+        r200_load_vbpntr(s, &s->mmregs[R200_SE_VTX_AOS_FIRST / 4],
+                         (R200_SE_VTX_AOS_LAST + 4 - R200_SE_VTX_AOS_FIRST) /
+                         4);
+        return true;
     case R3D_SE_PORT_DATA0 ... R3D_SE_PORT_DATA_END:
         if (size != 4 || (addr & 3)) {
             return true;
