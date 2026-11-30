@@ -319,6 +319,7 @@ typedef struct ATI3DCtx {
     ATITexture tex[ATI_3D_UNITS];
     /* the R100 texture combiners, read once a draw */
     uint32_t cblend[R100_UNITS], ablend[R100_UNITS];
+    bool need_spec;             /* the specular colour or fog is used */
     float tfactor[R100_UNITS][4];
     uint32_t dirty_lo, dirty_hi;
     uint32_t zdirty_lo, zdirty_hi;  /* of the depth buffer */
@@ -1929,7 +1930,10 @@ static void radeon_frag_eval(ATI3DCtx *c, const ATISetup *st, float px,
     f->z = radeon_peval(&st->z, px, py) + st->zbias;
     for (i = 0; i < 4; i++) {
         f->c[i] = clampf(radeon_peval(&st->attr[i], px, py) * iw);
-        f->spec[i] = clampf(radeon_peval(&st->attr[4 + i], px, py) * iw);
+    }
+    for (i = 0; i < 4; i++) {
+        f->spec[i] = c->need_spec ?
+                     clampf(radeon_peval(&st->attr[4 + i], px, py) * iw) : 0;
     }
     for (n = 0; n < c->units; n++) {
         const ATITexture *t = &c->tex[n];
@@ -2830,11 +2834,29 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
 
     c->dirty_lo = UINT32_MAX;
     c->zdirty_lo = UINT32_MAX;
+    /* the R200's combiners and the TCL may take it in other ways */
+    c->need_spec = c->r200 ||
+                   (c->pp_cntl & (PP_SPECULAR_ENABLE | PP_FOG_ENABLE));
     if (!c->r200) {
         for (n = 0; n < R100_UNITS; n++) {
-            c->cblend[n] = r3d(s, R3D_PP_TXCBLEND(n));
-            c->ablend[n] = r3d(s, R3D_PP_TXABLEND(n));
+            uint32_t cb = r3d(s, R3D_PP_TXCBLEND(n));
+            uint32_t ab = r3d(s, R3D_PP_TXABLEND(n));
+            int k;
+
+            c->cblend[n] = cb;
+            c->ablend[n] = ab;
             argb_to_float(r3d(s, R3D_PP_TFACTOR(n)), c->tfactor[n]);
+            if (!(c->pp_cntl & PP_TEX_BLEND_ENABLE(n))) {
+                continue;
+            }
+            /* the specular colour (6, 7) or alpha (3) as an argument */
+            for (k = 0; k < 3; k++) {
+                int ca = (cb >> (k * 5)) & 0x1f, aa = (ab >> (k * 4)) & 0xf;
+
+                if (ca == 6 || ca == 7 || aa == 3) {
+                    c->need_spec = true;
+                }
+            }
         }
     }
     for (n = 0; n < c->units; n++) {
