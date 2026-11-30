@@ -32,6 +32,45 @@
 
 #define ATI_DEBUG_HW_CURSOR 0
 
+/* the display registers and bits that radeon_regs.h does not have */
+#define CRTC_STATUS                     0x005c
+#define DAC_EXT_CNTL                    0x0280
+#define DAC_MACRO_CNTL                  0x0d04
+#define CRTC_VBLANK_CUR                 BIT(0)
+#define CRTC_VBLANK_SAVE                BIT(1)
+#define CRTC_VLINE_SYNC                 BIT(2)
+#define CRTC_FRAME                      BIT(3)
+#define CRTC_OFFSET_MASK                0x07fffff8U
+#define CRTC_OFFSET_GUI_TRIG_OFFSET     BIT(30)
+#define CRTC_OFFSET_LOCK                BIT(31)
+#define PLL_INDEX_MASK                  0x0000003f
+#define PLL_DIV_SEL_MASK                0x00000300
+#define PLL_INDEX_CNTL_MASK             (PLL_INDEX_MASK | PLL_WR_EN | \
+                                         PLL_DIV_SEL_MASK)
+#define APER_REG_ENDIAN_SHIFT           4
+#define APER_REG_ENDIAN_BOTH            1
+#define APER_REG_ENDIAN_1               2
+#define APER_REG_ENDIAN_0               3
+#define DAC_CMP_EN                      BIT(3)
+#define DAC_CMP_OUTPUT                  BIT(7)
+#define DAC_FORCE_BLANK_OFF_EN          BIT(4)
+#define DAC_FORCE_DATA_EN               BIT(5)
+#define DAC_FORCE_DATA_SEL_MASK         (3U << 6)
+#define DAC_FORCE_DATA_MASK             (0x3ffU << 8)
+#define DAC_PDWN_R                      BIT(16)
+#define DAC_PDWN_G                      BIT(17)
+#define DAC_PDWN_B                      BIT(18)
+
+/* the reset values of the R100 */
+#define RADEON_CRTC_GEN_CNTL_RESET      0x04000000U
+#define RADEON_DAC_CNTL_RESET           0xff00000aU
+#define RADEON_CRTC_OFFSET_CNTL_RESET   0x10000000U
+
+/* the frame without a CRTC, or with a clock that the PLL cannot make */
+#define RADEON_FRAME_NS                 (NANOSECONDS_PER_SECOND / 60)
+#define RADEON_CRTC_LINE_MASK           0xfff
+#define RADEON_CRTC_FRAME_MASK          0x001fffffU
+
 #ifdef CONFIG_PIXMAN
 #define DEFAULT_X_PIXMAN 3
 #else
@@ -501,8 +540,8 @@ static void radeon_vga_switch_mode(RadeonState *s)
         if (s->regs.crtc_gen_cntl & CRTC2_EN) {
             /* CRT controller enabled, use CRTC values */
             /* FIXME Should these be the same as VGA CRTC regs? */
-            uint32_t offs = s->regs.crtc_offset & 0x07ffffff;
-            int stride = (s->regs.crtc_pitch & 0x7ff) * 8;
+            uint32_t offs = s->crtc_offset_active;
+            int stride = (s->crtc_pitch_active & 0x7ff) * 8;
             int bpp = 0;
             int h, v;
 
@@ -904,21 +943,219 @@ static void radeon_vga_update_irq(RadeonState *s)
     pci_set_irq(&s->dev, !!(s->regs.gen_int_status & s->regs.gen_int_cntl));
 }
 
-static void radeon_vga_vblank_irq(void *opaque)
+static inline uint32_t radeon_reg_read_offs(uint32_t reg, int offs,
+                                         unsigned int size)
 {
-    RadeonState *s = opaque;
+    if (offs == 0 && size == 4) {
+        return reg;
+    } else {
+        return extract32(reg, offs * BITS_PER_BYTE, size * BITS_PER_BYTE);
+    }
+}
 
-    timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              NANOSECONDS_PER_SECOND / 60);
-    /*
-     * On the R100 and R200 the status bits are set every frame, enabled or
-     * not: drivers poll them to wait for the vertical retrace (AmigaOS
-     * waits for VSYNC). The others only run the timer while the VBLANK
-     * interrupt is on.
-     */
-    s->regs.gen_int_status |= CRTC_VBLANK_INT | CRTC_VSYNC_INT |
-                              RADEON_CRTC2_VBLANK_STAT;
+static bool radeon_crtc_enabled(RadeonState *s)
+{
+    return (s->regs.crtc_gen_cntl & (CRTC2_EXT_DISP_EN | CRTC2_EN)) ==
+           (CRTC2_EXT_DISP_EN | CRTC2_EN);
+}
+
+/*
+ * A flip that waited for the vertical blank: the offset and pitch written
+ * while CRTC_OFFSET was locked, or after that, now take effect.
+ */
+static void radeon_crtc_commit_offset(RadeonState *s)
+{
+    bool pitch_changed;
+
+    if (!(s->regs.crtc_offset & CRTC_OFFSET_GUI_TRIG_OFFSET) ||
+        (s->regs.crtc_offset & CRTC_OFFSET_LOCK)) {
+        return;
+    }
+    s->regs.crtc_offset &= ~CRTC_OFFSET_GUI_TRIG_OFFSET;
+    pitch_changed = s->crtc_pitch_active != s->regs.crtc_pitch;
+    if (!pitch_changed &&
+        s->crtc_offset_active == (s->regs.crtc_offset & CRTC_OFFSET_MASK)) {
+        return;
+    }
+    radeon_vis_unpin(s);
+    s->crtc_offset_active = s->regs.crtc_offset & CRTC_OFFSET_MASK;
+    s->crtc_pitch_active = s->regs.crtc_pitch;
+    if (radeon_crtc_enabled(s)) {
+        if (pitch_changed) {
+            radeon_vga_switch_mode(s);
+        } else {
+            radeon_vga_set_offset(&s->vga, s->crtc_offset_active);
+            s->vga.big_endian_fb = radeon_big_endian_fb(s);
+        }
+        qemu_console_hw_invalidate(s->vga.con);
+    }
+}
+
+/*
+ * The frame period: the pixel clock of the PLL (a 27 MHz reference times
+ * the feedback divider over the reference and post dividers that
+ * CLOCK_CNTL_INDEX selects) over the CRTC's totals. Until the guest has
+ * programmed the PLL, or for dividers that make no sense, a 60 Hz frame.
+ */
+static uint64_t radeon_crtc_frame_ns(RadeonState *s)
+{
+    static const unsigned int postdiv[] = { 1, 2, 4, 8, 3, 16, 6, 12 };
+    uint32_t div = s->pll_active[1 + extract32(s->regs.clock_cntl_index,
+                                               8, 2)];
+    unsigned int ref = s->pll_active[0] & PPLL_REF_DIV_MASK;
+    unsigned int fb = div & PPLL_FB3_DIV_MASK;
+    unsigned int post = postdiv[extract32(div, 16, 3)];
+    uint64_t pixels, period;
+
+    if (!ref || !fb || (s->regs.pll[PPLL_CNTL] & PPLL_RESET)) {
+        return RADEON_FRAME_NS;
+    }
+    pixels = ((s->regs.crtc_h_total_disp & 0x3ff) + 1) * 8ULL *
+             ((s->regs.crtc_v_total_disp & RADEON_CRTC_LINE_MASK) + 1);
+    /* in kHz, so that the divisor of muldiv64 stays within 32 bits */
+    period = muldiv64(pixels * ref * post, 1000000, 27000 * fb);
+    return period >= 1000000 && period <= NANOSECONDS_PER_SECOND ?
+           period : RADEON_FRAME_NS;
+}
+
+static uint32_t radeon_crtc_vtotal(RadeonState *s)
+{
+    return (s->regs.crtc_v_total_disp & RADEON_CRTC_LINE_MASK) + 1;
+}
+
+/* the first line of the vertical blank, if it is within the frame */
+static bool radeon_crtc_vblank_line(RadeonState *s, uint32_t *line)
+{
+    uint32_t value = ((s->regs.crtc_v_total_disp >> 16) &
+                      RADEON_CRTC_LINE_MASK) + 1;
+
+    if (value >= radeon_crtc_vtotal(s)) {
+        return false;
+    }
+    *line = value;
+    return true;
+}
+
+static bool radeon_crtc_vsync_line(RadeonState *s, uint32_t *line)
+{
+    uint32_t value = (s->regs.crtc_v_sync_strt_wid &
+                      RADEON_CRTC_LINE_MASK) + 1;
+
+    if (value >= radeon_crtc_vtotal(s)) {
+        return false;
+    }
+    *line = value;
+    return true;
+}
+
+static uint32_t radeon_crtc_current_line(RadeonState *s)
+{
+    int64_t elapsed;
+    uint64_t frame;
+
+    if (!radeon_crtc_enabled(s)) {
+        return 0;
+    }
+    elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->crtc_frame_start_ns;
+    if (elapsed <= 0) {
+        return 0;
+    }
+    frame = radeon_crtc_frame_ns(s);
+    return muldiv64(elapsed % frame, radeon_crtc_vtotal(s), frame);
+}
+
+/* the next line after current where something happens, or the frame end */
+static uint32_t radeon_crtc_next_event_line(RadeonState *s, uint32_t current)
+{
+    uint32_t next = radeon_crtc_vtotal(s);
+    uint32_t line;
+
+    if (radeon_crtc_vblank_line(s, &line) && line > current) {
+        next = MIN(next, line);
+    }
+    if (radeon_crtc_vsync_line(s, &line) && line > current) {
+        next = MIN(next, line);
+    }
+    line = s->crtc_vline & RADEON_CRTC_LINE_MASK;
+    if (line < radeon_crtc_vtotal(s) && line > current) {
+        next = MIN(next, line);
+    }
+    return next;
+}
+
+static void radeon_crtc_schedule_from_line(RadeonState *s, uint32_t current)
+{
+    s->crtc_event_line = radeon_crtc_next_event_line(s, current);
+    timer_mod(&s->vblank_timer, s->crtc_frame_start_ns +
+              DIV_ROUND_UP(radeon_crtc_frame_ns(s) * s->crtc_event_line,
+                           radeon_crtc_vtotal(s)));
+}
+
+/*
+ * The CRTC starts a frame: it was turned on, or its clock changed. Without
+ * the CRTC the frame timer goes on at 60 Hz.
+ */
+static void radeon_crtc_start(RadeonState *s)
+{
+    if (!radeon_crtc_enabled(s)) {
+        if (!timer_pending(&s->vblank_timer)) {
+            timer_mod(&s->vblank_timer,
+                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RADEON_FRAME_NS);
+        }
+        return;
+    }
+    s->crtc_frame_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (!(s->crtc_vline & RADEON_CRTC_LINE_MASK)) {
+        s->regs.gen_int_status |= CRTC_VLINE_INT;
+    }
+    radeon_crtc_schedule_from_line(s, 0);
     radeon_vga_update_irq(s);
+}
+
+/* the timing changed within the frame */
+static void radeon_crtc_reschedule(RadeonState *s)
+{
+    if (radeon_crtc_enabled(s)) {
+        radeon_crtc_schedule_from_line(s, radeon_crtc_current_line(s));
+    }
+}
+
+static uint32_t radeon_crtc_status(RadeonState *s)
+{
+    uint32_t status = s->crtc_vblank_save ? CRTC_VBLANK_SAVE : 0;
+    uint32_t line = radeon_crtc_current_line(s);
+    uint32_t vblank;
+
+    if (radeon_crtc_enabled(s)) {
+        if (radeon_crtc_vblank_line(s, &vblank) && line >= vblank) {
+            status |= CRTC_VBLANK_CUR;
+        }
+        if (line & 1) {
+            status |= CRTC_VLINE_SYNC;
+        }
+    }
+    if (s->crtc_frame & 1) {
+        status |= CRTC_FRAME;
+    }
+    return status;
+}
+
+static void radeon_crtc_vblank(RadeonState *s)
+{
+    radeon_crtc_commit_offset(s);
+    s->crtc_vblank_save = true;
+    s->regs.gen_int_status |= CRTC_VBLANK_INT | RADEON_CRTC2_VBLANK_STAT;
+}
+
+static void radeon_crtc_vsync(RadeonState *s)
+{
+    s->crtc_frame = (s->crtc_frame + 1) & RADEON_CRTC_FRAME_MASK;
+    s->regs.gen_int_status |= CRTC_VSYNC_INT;
+}
+
+/* once a frame */
+static void radeon_crtc_frame(RadeonState *s)
+{
     /*
      * Guests also change the cursor's image in place, without writing a
      * cursor register (busy pointers): the host's copy follows it.
@@ -930,14 +1167,132 @@ static void radeon_vga_vblank_irq(void *opaque)
     }
 }
 
-static inline uint32_t radeon_reg_read_offs(uint32_t reg, int offs,
-                                         unsigned int size)
+/*
+ * The frame timer. With the CRTC on it follows the scan: the vertical
+ * blank, the vertical sync and CRTC_VLINE come at their lines of a frame
+ * as long as the PLL and the CRTC's totals make it. The R100 and R200 set
+ * the status bits every frame, enabled or not, and drivers poll them to
+ * wait for the vertical retrace (AmigaOS waits for VSYNC): so the timer
+ * always runs, at 60 Hz without the CRTC, and a vertical blank or sync
+ * whose line is past the end of the frame comes at its end.
+ */
+static void radeon_vga_vblank_irq(void *opaque)
 {
-    if (offs == 0 && size == 4) {
-        return reg;
-    } else {
-        return extract32(reg, offs * BITS_PER_BYTE, size * BITS_PER_BYTE);
+    RadeonState *s = opaque;
+    uint32_t line = s->crtc_event_line;
+    uint32_t event_line;
+
+    if (!radeon_crtc_enabled(s)) {
+        timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  RADEON_FRAME_NS);
+        radeon_crtc_vblank(s);
+        s->regs.gen_int_status |= CRTC_VSYNC_INT;
+        radeon_vga_update_irq(s);
+        radeon_crtc_frame(s);
+        return;
     }
+    if (line >= radeon_crtc_vtotal(s)) {
+        s->crtc_frame_start_ns += radeon_crtc_frame_ns(s);
+        if (!(s->crtc_vline & RADEON_CRTC_LINE_MASK)) {
+            s->regs.gen_int_status |= CRTC_VLINE_INT;
+        }
+        if (!radeon_crtc_vblank_line(s, &event_line)) {
+            radeon_crtc_vblank(s);
+        }
+        if (!radeon_crtc_vsync_line(s, &event_line)) {
+            radeon_crtc_vsync(s);
+        }
+        radeon_crtc_schedule_from_line(s, 0);
+        radeon_vga_update_irq(s);
+        radeon_crtc_frame(s);
+        return;
+    }
+    if (radeon_crtc_vblank_line(s, &event_line) && line == event_line) {
+        radeon_crtc_vblank(s);
+    }
+    if ((s->crtc_vline & RADEON_CRTC_LINE_MASK) == line) {
+        s->regs.gen_int_status |= CRTC_VLINE_INT;
+    }
+    if (radeon_crtc_vsync_line(s, &event_line) && line == event_line) {
+        radeon_crtc_vsync(s);
+    }
+    radeon_crtc_schedule_from_line(s, line);
+    radeon_vga_update_irq(s);
+}
+
+/* the PLL takes the new dividers */
+static void radeon_pll_commit(RadeonState *s)
+{
+    for (int i = 0; i < ARRAY_SIZE(s->pll_active); i++) {
+        s->regs.pll[PPLL_REF_DIV + i] &= ~PPLL_ATOMIC_UPDATE_R;
+        s->pll_active[i] = s->regs.pll[PPLL_REF_DIV + i];
+    }
+}
+
+/*
+ * Writes are taken without PLL_WR_EN too: the HP-UX X server writes the
+ * data when the index is already right, and may not have set PLL_WR_EN.
+ * With PPLL_ATOMIC_UPDATE_EN the dividers wait for PPLL_ATOMIC_UPDATE_W.
+ * The update completes at once (the PLL's settling is not modelled), so
+ * PPLL_ATOMIC_UPDATE_R, on which HP-UX waits, always reads 0.
+ */
+static void radeon_pll_write(RadeonState *s, hwaddr addr, uint64_t data,
+                             unsigned int size)
+{
+    unsigned int idx = s->regs.clock_cntl_index & PLL_INDEX_MASK;
+
+    radeon_reg_write_offs(&s->regs.pll[idx], addr - CLOCK_CNTL_DATA,
+                          data, size);
+    if (idx >= PPLL_REF_DIV && idx <= PPLL_DIV_3) {
+        bool atomic = s->regs.pll[PPLL_CNTL] &
+                      (PPLL_ATOMIC_UPDATE_EN | PPLL_VGA_ATOMIC_UPDATE_EN);
+        bool request = ((data << ((addr - CLOCK_CNTL_DATA) * 8)) &
+                        PPLL_ATOMIC_UPDATE_W) != 0;
+
+        s->regs.pll[idx] &= ~PPLL_ATOMIC_UPDATE_R;
+        if (!atomic || request) {
+            radeon_pll_commit(s);
+            radeon_crtc_start(s);
+        }
+    } else if (idx == P2PLL_REF_DIV) {
+        /* the second PLL takes the new dividers at once */
+        s->regs.pll[idx] &= ~PPLL_ATOMIC_UPDATE_R;
+    } else if (idx == PPLL_CNTL &&
+               !(s->regs.pll[idx] &
+                 (PPLL_ATOMIC_UPDATE_EN | PPLL_VGA_ATOMIC_UPDATE_EN))) {
+        radeon_pll_commit(s);
+        radeon_crtc_start(s);
+    }
+}
+
+/*
+ * DAC_CNTL with the result of the primary DAC's load detection: a monitor
+ * is always connected, so a powered DAC that drives forced data into its
+ * channels sees a load.
+ */
+static uint32_t radeon_dac_read(RadeonState *s)
+{
+    uint32_t value = s->regs.dac_cntl & ~DAC_CMP_OUTPUT;
+    uint32_t force = DAC_FORCE_BLANK_OFF_EN | DAC_FORCE_DATA_EN;
+    unsigned int select = (s->regs.dac_ext_cntl & DAC_FORCE_DATA_SEL_MASK) >> 6;
+    uint32_t channels = select == 3 ? DAC_PDWN_R | DAC_PDWN_G | DAC_PDWN_B :
+                                      BIT(16 + select);
+
+    if ((value & DAC_CMP_EN) && !(value & DAC_PDWN) &&
+        (s->regs.crtc_ext_cntl & CRT_CRTC_ON) &&
+        (s->regs.dac_ext_cntl & force) == force &&
+        (s->regs.dac_ext_cntl & DAC_FORCE_DATA_MASK) &&
+        !(s->regs.dac_macro_cntl & channels)) {
+        value |= DAC_CMP_OUTPUT;
+    }
+    return value;
+}
+
+/* where MM_DATA reaches the video memory, wrapping around its end */
+static uint32_t radeon_mm_vram_offset(RadeonState *s, hwaddr addr)
+{
+    return ((s->regs.mm_index & ~BIT(31)) + addr - MM_DATA) &
+           (s->vga.vram_size - 1);
 }
 
 /* DP_CNTL_XDIR_YDIR_YMAJOR: the direction bits of DP_CNTL elsewhere */
@@ -962,16 +1317,15 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
                                 addr - CLOCK_CNTL_INDEX, size);
         break;
     case CLOCK_CNTL_DATA ... CLOCK_CNTL_DATA + 3:
-        val = radeon_reg_read_offs(s->regs.pll[s->regs.clock_cntl_index & 0x3f],
-                                addr - CLOCK_CNTL_DATA, size);
+        val = radeon_reg_read_offs(
+            s->regs.pll[s->regs.clock_cntl_index & PLL_INDEX_MASK],
+            addr - CLOCK_CNTL_DATA, size);
         break;
     case MM_DATA ... MM_DATA + 3:
         /* indexed access to regs or memory */
         if (s->regs.mm_index & BIT(31)) {
-            uint32_t idx = s->regs.mm_index & ~BIT(31);
-            if (idx <= s->vga.vram_size - size) {
-                val = ldn_le_p(s->vga.vram_ptr + idx, size);
-            }
+            val = ldn_le_p(s->vga.vram_ptr + radeon_mm_vram_offset(s, addr),
+                           size);
         } else if (s->regs.mm_index > MM_DATA + 3) {
             val = radeon_mm_read(s, s->regs.mm_index + addr - MM_DATA, size);
         } else {
@@ -1000,8 +1354,20 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         val = radeon_reg_read_offs(s->regs.crtc_ext_cntl,
                                 addr - CRTC_EXT_CNTL, size);
         break;
-    case DAC_CNTL:
-        val = s->regs.dac_cntl;
+    case DAC_CNTL ... DAC_CNTL + 3:
+        val = radeon_reg_read_offs(radeon_dac_read(s), addr - DAC_CNTL, size);
+        break;
+    case DAC_EXT_CNTL ... DAC_EXT_CNTL + 3:
+        val = radeon_reg_read_offs(s->regs.dac_ext_cntl,
+                                   addr - DAC_EXT_CNTL, size);
+        break;
+    case DAC_MACRO_CNTL ... DAC_MACRO_CNTL + 3:
+        val = radeon_reg_read_offs(s->regs.dac_macro_cntl,
+                                   addr - DAC_MACRO_CNTL, size);
+        break;
+    case CRTC_STATUS ... CRTC_STATUS + 3:
+        val = radeon_reg_read_offs(radeon_crtc_status(s), addr - CRTC_STATUS,
+                                   size);
         break;
     case GPIO_VGA_DDC ... GPIO_VGA_DDC + 3:
         val = radeon_reg_read_offs(s->regs.gpio_vga_ddc,
@@ -1015,17 +1381,30 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         val = radeon_reg_read_offs(s->regs.gpio_monid,
                                 addr - GPIO_MONID, size);
         break;
-    case PALETTE_INDEX:
-        /* FIXME unaligned access */
-        val = vga_ioport_read(&s->vga, VGA_PEL_IR) << 16;
-        val |= vga_ioport_read(&s->vga, VGA_PEL_IW) & 0xff;
+    case PALETTE_INDEX ... PALETTE_INDEX + 3:
+        /* the read index of the DAC, not what VGA_PEL_IR reads */
+        val = s->vga.dac_read_index << 16 | s->vga.dac_write_index;
+        val = radeon_reg_read_offs(val, addr - PALETTE_INDEX, size);
         break;
-    case PALETTE_DATA:
-        val = vga_ioport_read(&s->vga, VGA_PEL_D);
+    case PALETTE_DATA ... PALETTE_DATA + 3:
+        /* an access reads a whole entry, 0x00RRGGBB, not one component */
+        s->vga.dac_sub_index = 0;
+        val = vga_ioport_read(&s->vga, VGA_PEL_D) << 16;
+        val |= vga_ioport_read(&s->vga, VGA_PEL_D) << 8;
+        val |= vga_ioport_read(&s->vga, VGA_PEL_D);
+        val = radeon_reg_read_offs(val, addr - PALETTE_DATA, size);
         break;
     case PALETTE_30_DATA:
-        val = s->regs.palette[vga_ioport_read(&s->vga, VGA_PEL_IR)];
+    {
+        unsigned int index = s->vga.dac_read_index++;
+        uint8_t *rgb = &s->vga.palette[index * 3];
+
+        /* the 8 bits the VGA palette keeps, and the 2 low bits of each */
+        val = (s->regs.palette[index] & 0x00300c03) |
+              ((uint32_t)rgb[0] << 22) | (rgb[1] << 12) | (rgb[2] << 2);
+        s->vga.dac_sub_index = 0;
         break;
+    }
     case CNFG_CNTL:
         val = s->regs.config_cntl;
         break;
@@ -1072,23 +1451,43 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case RBBM_GUICNTL:
         val = s->regs.rbbm_guicntl;
         break;
-    case CRTC_H_TOTAL_DISP:
-        val = s->regs.crtc_h_total_disp;
+    case CRTC_H_TOTAL_DISP ... CRTC_H_TOTAL_DISP + 3:
+        val = radeon_reg_read_offs(s->regs.crtc_h_total_disp,
+                                   addr - CRTC_H_TOTAL_DISP, size);
         break;
-    case CRTC_H_SYNC_STRT_WID:
-        val = s->regs.crtc_h_sync_strt_wid;
+    case CRTC_H_SYNC_STRT_WID ... CRTC_H_SYNC_STRT_WID + 3:
+        val = radeon_reg_read_offs(s->regs.crtc_h_sync_strt_wid,
+                                   addr - CRTC_H_SYNC_STRT_WID, size);
         break;
-    case CRTC_V_TOTAL_DISP:
-        val = s->regs.crtc_v_total_disp;
+    case CRTC_V_TOTAL_DISP ... CRTC_V_TOTAL_DISP + 3:
+        val = radeon_reg_read_offs(s->regs.crtc_v_total_disp,
+                                   addr - CRTC_V_TOTAL_DISP, size);
         break;
-    case CRTC_V_SYNC_STRT_WID:
-        val = s->regs.crtc_v_sync_strt_wid;
+    case CRTC_V_SYNC_STRT_WID ... CRTC_V_SYNC_STRT_WID + 3:
+        val = radeon_reg_read_offs(s->regs.crtc_v_sync_strt_wid,
+                                   addr - CRTC_V_SYNC_STRT_WID, size);
         break;
-    case CRTC_OFFSET:
-        val = s->regs.crtc_offset;
+    case CRTC_VLINE_CRNT_VLINE ... CRTC_VLINE_CRNT_VLINE + 3:
+        val = radeon_reg_read_offs(s->crtc_vline |
+                                   (radeon_crtc_current_line(s) << 16),
+                                   addr - CRTC_VLINE_CRNT_VLINE, size);
         break;
-    case CRTC_OFFSET_CNTL:
-        val = s->regs.crtc_offset_cntl;
+    case CRTC_CRNT_FRAME ... CRTC_CRNT_FRAME + 3:
+        val = radeon_reg_read_offs(s->crtc_frame, addr - CRTC_CRNT_FRAME,
+                                   size);
+        break;
+    case CRTC_OFFSET ... CRTC_OFFSET + 3:
+        val = radeon_reg_read_offs(s->regs.crtc_offset, addr - CRTC_OFFSET,
+                                   size);
+        break;
+    case CRTC_OFFSET_CNTL ... CRTC_OFFSET_CNTL + 3:
+        /* OFFSET_LOCK and GUI_TRIG_OFFSET are those of CRTC_OFFSET */
+        val = radeon_reg_read_offs(
+            (s->regs.crtc_offset_cntl &
+             ~(CRTC_OFFSET_LOCK | CRTC_OFFSET_GUI_TRIG_OFFSET)) |
+            (s->regs.crtc_offset &
+             (CRTC_OFFSET_LOCK | CRTC_OFFSET_GUI_TRIG_OFFSET)),
+            addr - CRTC_OFFSET_CNTL, size);
         break;
     case CRTC_PITCH:
         val = s->regs.crtc_pitch;
@@ -1305,34 +1704,28 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         s->regs.mm_index = data & ~3;
         break;
     case CLOCK_CNTL_INDEX ... CLOCK_CNTL_INDEX + 3:
+    {
+        uint32_t old = s->regs.clock_cntl_index;
+
         radeon_reg_write_offs(&s->regs.clock_cntl_index,
                            addr - CLOCK_CNTL_INDEX, data, size);
-        s->regs.clock_cntl_index &= 0x3bf;
-        break;
-    case CLOCK_CNTL_DATA ... CLOCK_CNTL_DATA + 3:
-    {
-        /*
-         * Writes are taken without PLL_WR_EN too: the HP-UX X server
-         * writes the data when the index is already right, and may not
-         * have set PLL_WR_EN.
-         */
-        int idx = s->regs.clock_cntl_index & 0x3f;
-
-        radeon_reg_write_offs(&s->regs.pll[idx], addr - CLOCK_CNTL_DATA,
-                           data, size);
-        if (idx == PPLL_REF_DIV || idx == P2PLL_REF_DIV) {
-            /* the PLL takes the new dividers at once */
-            s->regs.pll[idx] &= ~PPLL_ATOMIC_UPDATE_R;
+        s->regs.clock_cntl_index &= PLL_INDEX_CNTL_MASK;
+        if ((old ^ s->regs.clock_cntl_index) & PLL_DIV_SEL_MASK) {
+            /* the pixel clock now comes from other dividers */
+            radeon_crtc_start(s);
         }
         break;
     }
+    case CLOCK_CNTL_DATA ... CLOCK_CNTL_DATA + 3:
+        radeon_pll_write(s, addr, data, size);
+        break;
     case MM_DATA ... MM_DATA + 3:
         /* indexed access to regs or memory */
         if (s->regs.mm_index & BIT(31)) {
-            uint32_t idx = s->regs.mm_index & ~BIT(31);
-            if (idx <= s->vga.vram_size - size) {
-                stn_le_p(s->vga.vram_ptr + idx, size, data);
-            }
+            uint32_t off = radeon_mm_vram_offset(s, addr);
+
+            stn_le_p(s->vga.vram_ptr + off, size, data);
+            memory_region_set_dirty(&s->vga.vram, off, size);
         } else if (s->regs.mm_index > MM_DATA + 3) {
             radeon_mm_write(s, s->regs.mm_index + addr - MM_DATA, data, size);
         } else {
@@ -1369,6 +1762,8 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case CRTC_GEN_CNTL ... CRTC_GEN_CNTL + 3:
     {
         uint32_t val = s->regs.crtc_gen_cntl;
+        bool was_enabled = radeon_crtc_enabled(s);
+
         radeon_reg_write_offs(&s->regs.crtc_gen_cntl,
                            addr - CRTC_GEN_CNTL, data, size);
         if ((val ^ s->regs.crtc_gen_cntl) & CRTC_CUR_MODE_MASK &&
@@ -1382,7 +1777,6 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             }
         }
         if ((val & CRTC2_CUR_EN) != (s->regs.crtc_gen_cntl & CRTC2_CUR_EN)) {
-            radeon_vga_switch_mode(s);
             if (s->cursor_guest_mode) {
                 s->vga.force_shadow = !!(s->regs.crtc_gen_cntl & CRTC2_CUR_EN);
             } else {
@@ -1401,39 +1795,69 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             /* MorphOS changes the depth while the CRTC stays on */
             radeon_vga_switch_mode(s);
         }
+        if (was_enabled != radeon_crtc_enabled(s)) {
+            /* a new frame, or the 60 Hz frame without the CRTC */
+            radeon_crtc_start(s);
+        }
         break;
     }
     case CRTC_EXT_CNTL ... CRTC_EXT_CNTL + 3:
-    {
-        uint32_t val = s->regs.crtc_ext_cntl;
         radeon_reg_write_offs(&s->regs.crtc_ext_cntl,
                            addr - CRTC_EXT_CNTL, data, size);
+        /*
+         * Blanking hides the picture but keeps the mode: firmware that
+         * restored its console through the VBE ports keeps it when it
+         * unblanks.
+         */
         if (s->regs.crtc_ext_cntl & CRT_CRTC_DISPLAY_DIS) {
             DPRINTF("Display disabled\n");
             s->vga.ar_index &= ~BIT(5);
         } else {
             DPRINTF("Display enabled\n");
             s->vga.ar_index |= BIT(5);
-            radeon_vga_switch_mode(s);
         }
-        if ((val & CRT_CRTC_DISPLAY_DIS) !=
-            (s->regs.crtc_ext_cntl & CRT_CRTC_DISPLAY_DIS)) {
-            radeon_vga_switch_mode(s);
+        break;
+    case DAC_CNTL ... DAC_CNTL + 3:
+        radeon_reg_write_offs(&s->regs.dac_cntl, addr - DAC_CNTL, data, size);
+        /* DAC_CMP_OUTPUT is read only */
+        s->regs.dac_cntl &= 0xffffe3ff & ~DAC_CMP_OUTPUT;
+        s->vga.dac_8bit = !!(s->regs.dac_cntl & DAC_8BIT_EN);
+        break;
+    case DAC_EXT_CNTL ... DAC_EXT_CNTL + 3:
+        radeon_reg_write_offs(&s->regs.dac_ext_cntl, addr - DAC_EXT_CNTL,
+                              data, size);
+        break;
+    case DAC_MACRO_CNTL ... DAC_MACRO_CNTL + 3:
+        radeon_reg_write_offs(&s->regs.dac_macro_cntl, addr - DAC_MACRO_CNTL,
+                              data, size);
+        break;
+    case CRTC_STATUS ... CRTC_STATUS + 3:
+    {
+        uint32_t value = 0;
+
+        /* writing CRTC_VBLANK_SAVE clears it; the rest is read only */
+        radeon_reg_write_offs(&value, addr - CRTC_STATUS, data, size);
+        if (value & CRTC_VBLANK_SAVE) {
+            s->crtc_vblank_save = false;
         }
         break;
     }
-    case DAC_CNTL:
-        s->regs.dac_cntl = data & 0xffffe3ff;
-        s->vga.dac_8bit = !!(data & DAC_8BIT_EN);
-        break;
     /*
      * GPIO regs for DDC access. Because some drivers access these via
      * multiple byte writes we have to be careful when we send bits to
      * avoid spurious changes in bitbang_i2c state. Only do it when either
      * the enable bits are changed or output bits changed while enabled.
+     * The monitor's EDID answers on the VGA and DVI DDC lines and on
+     * MONID, whichever the driver reads it from.
      */
     case GPIO_VGA_DDC ... GPIO_VGA_DDC + 3:
-        /* FIXME: Maybe add a property to select VGA or DVI port? */
+        radeon_reg_write_offs(&s->regs.gpio_vga_ddc,
+                              addr - GPIO_VGA_DDC, data, size);
+        if ((addr <= GPIO_VGA_DDC + 2 && addr + size > GPIO_VGA_DDC + 2) ||
+            (addr == GPIO_VGA_DDC && (s->regs.gpio_vga_ddc & 0x30000))) {
+            s->regs.gpio_vga_ddc = radeon_i2c(&s->bbi2c,
+                                              s->regs.gpio_vga_ddc, 0);
+        }
         break;
     case GPIO_DVI_DDC ... GPIO_DVI_DDC + 3:
         radeon_reg_write_offs(&s->regs.gpio_dvi_ddc,
@@ -1447,30 +1871,42 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case GPIO_MONID ... GPIO_MONID + 3:
         radeon_reg_write_offs(&s->regs.gpio_monid, addr - GPIO_MONID, data,
                               size);
+        if ((addr <= GPIO_MONID + 2 && addr + size > GPIO_MONID + 2) ||
+            (addr == GPIO_MONID && (s->regs.gpio_monid & 0x70000))) {
+            s->regs.gpio_monid = radeon_i2c(&s->bbi2c, s->regs.gpio_monid, 0);
+        }
         break;
     case PALETTE_INDEX ... PALETTE_INDEX + 3:
-        if (size == 4) {
-            vga_ioport_write(&s->vga, VGA_PEL_IR, (data >> 16) & 0xff);
+        /* the write index in byte 0, the read index in byte 2 */
+        if (addr <= PALETTE_INDEX + 2 && addr + size > PALETTE_INDEX + 2) {
+            vga_ioport_write(&s->vga, VGA_PEL_IR,
+                             (data >> ((PALETTE_INDEX + 2 - addr) * 8)) &
+                             0xff);
+        }
+        if (addr == PALETTE_INDEX) {
             vga_ioport_write(&s->vga, VGA_PEL_IW, data & 0xff);
-        } else {
-            if (addr == PALETTE_INDEX) {
-                vga_ioport_write(&s->vga, VGA_PEL_IW, data & 0xff);
-            } else {
-                vga_ioport_write(&s->vga, VGA_PEL_IR, data & 0xff);
-            }
         }
         break;
     case PALETTE_DATA ... PALETTE_DATA + 3:
-        data <<= addr - PALETTE_DATA;
-        data = bswap32(data) >> 8;
-        vga_ioport_write(&s->vga, VGA_PEL_D, data & 0xff);
-        data >>= 8;
-        vga_ioport_write(&s->vga, VGA_PEL_D, data & 0xff);
-        data >>= 8;
-        vga_ioport_write(&s->vga, VGA_PEL_D, data & 0xff);
+    {
+        /* an access writes a whole entry, 0x00RRGGBB, the rest kept */
+        unsigned int index = s->vga.dac_write_index;
+        uint8_t *rgb = &s->vga.palette[index * 3];
+        uint32_t color = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+
+        radeon_reg_write_offs(&color, addr - PALETTE_DATA, data, size);
+        s->regs.palette[index] = ((color & 0xff0000) << 6) |
+                                 ((color & 0x00ff00) << 4) |
+                                 ((color & 0x0000ff) << 2);
+        s->vga.dac_sub_index = 0;
+        vga_ioport_write(&s->vga, VGA_PEL_D, (color >> 16) & 0xff);
+        vga_ioport_write(&s->vga, VGA_PEL_D, (color >> 8) & 0xff);
+        vga_ioport_write(&s->vga, VGA_PEL_D, color & 0xff);
         break;
+    }
     case PALETTE_30_DATA:
-        s->regs.palette[vga_ioport_read(&s->vga, VGA_PEL_IW)] = data;
+        s->regs.palette[s->vga.dac_write_index] = data;
+        s->vga.dac_sub_index = 0;
         vga_ioport_write(&s->vga, VGA_PEL_D, (data >> 22) & 0xff);
         vga_ioport_write(&s->vga, VGA_PEL_D, (data >> 12) & 0xff);
         vga_ioport_write(&s->vga, VGA_PEL_D, (data >> 2) & 0xff);
@@ -1501,44 +1937,123 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         }
         break;
     }
-    case CRTC_H_TOTAL_DISP:
-        if (s->regs.crtc_h_total_disp != (data & 0x07ff07ff)) {
-            s->regs.crtc_h_total_disp = data & 0x07ff07ff;
-            if (s->mode == EXT_MODE) {
-                radeon_vga_switch_mode(s);
-            }
+    case CRTC_H_TOTAL_DISP ... CRTC_H_TOTAL_DISP + 3:
+    {
+        uint32_t old = s->regs.crtc_h_total_disp;
+
+        radeon_reg_write_offs(&s->regs.crtc_h_total_disp,
+                              addr - CRTC_H_TOTAL_DISP, data, size);
+        s->regs.crtc_h_total_disp &= 0x07ff07ff;
+        if (radeon_crtc_enabled(s) &&
+            ((old ^ s->regs.crtc_h_total_disp) & 0xffff0000)) {
+            radeon_vga_switch_mode(s);
+        }
+        if (old != s->regs.crtc_h_total_disp) {
+            radeon_crtc_reschedule(s);
         }
         break;
-    case CRTC_H_SYNC_STRT_WID:
-        s->regs.crtc_h_sync_strt_wid = data & 0x17bf1fff;
+    }
+    case CRTC_H_SYNC_STRT_WID ... CRTC_H_SYNC_STRT_WID + 3:
+        radeon_reg_write_offs(&s->regs.crtc_h_sync_strt_wid,
+                              addr - CRTC_H_SYNC_STRT_WID, data, size);
+        s->regs.crtc_h_sync_strt_wid &= 0x17bf1fff;
         break;
-    case CRTC_V_TOTAL_DISP:
-        if (s->regs.crtc_v_total_disp != (data & 0x0fff0fff)) {
-            s->regs.crtc_v_total_disp = data & 0x0fff0fff;
-            if (s->mode == EXT_MODE) {
-                radeon_vga_switch_mode(s);
-            }
+    case CRTC_V_TOTAL_DISP ... CRTC_V_TOTAL_DISP + 3:
+    {
+        uint32_t old = s->regs.crtc_v_total_disp;
+
+        radeon_reg_write_offs(&s->regs.crtc_v_total_disp,
+                              addr - CRTC_V_TOTAL_DISP, data, size);
+        s->regs.crtc_v_total_disp &= 0x0fff0fff;
+        if (radeon_crtc_enabled(s) &&
+            ((old ^ s->regs.crtc_v_total_disp) & 0xffff0000)) {
+            radeon_vga_switch_mode(s);
         }
+        radeon_crtc_reschedule(s);
         break;
-    case CRTC_V_SYNC_STRT_WID:
-        s->regs.crtc_v_sync_strt_wid = data & 0x9f0fff;
+    }
+    case CRTC_V_SYNC_STRT_WID ... CRTC_V_SYNC_STRT_WID + 3:
+        radeon_reg_write_offs(&s->regs.crtc_v_sync_strt_wid,
+                              addr - CRTC_V_SYNC_STRT_WID, data, size);
+        s->regs.crtc_v_sync_strt_wid &= 0x009f0fff;
+        radeon_crtc_reschedule(s);
         break;
+    case CRTC_VLINE_CRNT_VLINE ... CRTC_VLINE_CRNT_VLINE + 3:
+    {
+        uint32_t value = s->crtc_vline;
+
+        radeon_reg_write_offs(&value, addr - CRTC_VLINE_CRNT_VLINE,
+                              data, size);
+        s->crtc_vline = value & RADEON_CRTC_LINE_MASK;
+        radeon_crtc_reschedule(s);
+        break;
+    }
     case CRTC_OFFSET:
-        radeon_vis_unpin(s);
-        s->regs.crtc_offset = data & 0x87fffff8;
-        radeon_vga_set_offset(&s->vga, s->regs.crtc_offset & 0x07ffffff);
-        if (s->mode == EXT_MODE) {
-            s->vga.big_endian_fb = radeon_big_endian_fb(s);
+    {
+        /*
+         * With the CRTC on, an offset written while CRTC_OFFSET_LOCK is
+         * set, or while an earlier flip still waits, takes effect at the
+         * next vertical blank, and GUI_TRIG_OFFSET reads 1 until then.
+         * Otherwise it takes effect at once.
+         */
+        uint32_t old = s->regs.crtc_offset;
+        uint32_t value = data & (CRTC_OFFSET_MASK | CRTC_OFFSET_LOCK);
+
+        if (radeon_crtc_enabled(s) &&
+            ((value & CRTC_OFFSET_LOCK) ||
+             (old & (CRTC_OFFSET_LOCK | CRTC_OFFSET_GUI_TRIG_OFFSET)))) {
+            s->regs.crtc_offset = value | CRTC_OFFSET_GUI_TRIG_OFFSET;
+            break;
+        }
+        s->regs.crtc_offset = value;
+        if (s->crtc_offset_active != (value & CRTC_OFFSET_MASK) ||
+            s->crtc_pitch_active != s->regs.crtc_pitch) {
+            radeon_vis_unpin(s);
+            s->crtc_offset_active = value & CRTC_OFFSET_MASK;
+            if (s->crtc_pitch_active != s->regs.crtc_pitch) {
+                s->crtc_pitch_active = s->regs.crtc_pitch;
+                radeon_vga_switch_mode(s);
+            } else {
+                radeon_vga_set_offset(&s->vga, s->crtc_offset_active);
+            }
+            if (s->mode == EXT_MODE) {
+                s->vga.big_endian_fb = radeon_big_endian_fb(s);
+            }
+            qemu_console_hw_invalidate(s->vga.con);
         }
         break;
-    case CRTC_OFFSET_CNTL:
-        s->regs.crtc_offset_cntl = data; /* FIXME */
+    }
+    case CRTC_OFFSET_CNTL ... CRTC_OFFSET_CNTL + 3:
+    {
+        /*
+         * OFFSET_LOCK is that of CRTC_OFFSET and may be written here too;
+         * GUI_TRIG_OFFSET reads here but is read only.
+         */
+        uint32_t value = (s->regs.crtc_offset_cntl &
+                          ~(CRTC_OFFSET_LOCK | CRTC_OFFSET_GUI_TRIG_OFFSET)) |
+                         (s->regs.crtc_offset & CRTC_OFFSET_LOCK);
+
+        radeon_reg_write_offs(&value, addr - CRTC_OFFSET_CNTL, data, size);
+        s->regs.crtc_offset_cntl = value &
+                                   ~(CRTC_OFFSET_LOCK |
+                                     CRTC_OFFSET_GUI_TRIG_OFFSET);
+        s->regs.crtc_offset = (s->regs.crtc_offset & ~CRTC_OFFSET_LOCK) |
+                              (value & CRTC_OFFSET_LOCK);
+        if (!radeon_crtc_enabled(s)) {
+            /* without the CRTC an unlocked flip takes effect at once */
+            radeon_crtc_commit_offset(s);
+        }
         break;
+    }
     case CRTC_PITCH:
+        /* a pitch written while a flip waits comes with the flip */
         data &= 0x07ff07ff;
         if (s->regs.crtc_pitch != data) {
             s->regs.crtc_pitch = data;
-            radeon_vga_switch_mode(s);
+            if (!(s->regs.crtc_offset & CRTC_OFFSET_GUI_TRIG_OFFSET)) {
+                s->crtc_pitch_active = data;
+                radeon_vga_switch_mode(s);
+            }
         }
         break;
     case 0xf00 ... 0xfff:
@@ -1905,9 +2420,20 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
  */
 static bool radeon_mm_aper_swapped(RadeonState *s, hwaddr addr)
 {
-    if (!(s->regs.config_cntl & APER_REG_ENDIAN)) {
+    /*
+     * The register aperture is two 32 KB views of the same registers;
+     * APER_REG_ENDIAN in CONFIG_CNTL picks which of them swap: both (1),
+     * the upper one (2) or the lower one (3).
+     */
+    unsigned int mode = extract32(s->regs.config_cntl,
+                                  APER_REG_ENDIAN_SHIFT, 2);
+
+    if (mode != APER_REG_ENDIAN_BOTH &&
+        mode != (addr & (ATI_R100_MMIO_SIZE / 2) ?
+                 APER_REG_ENDIAN_1 : APER_REG_ENDIAN_0)) {
         return false;
     }
+    addr &= ATI_R100_MMIO_SIZE / 2 - 1;
     if ((addr >= RADEON_CP_CSQ_APER_PRIMARY &&
          addr < RADEON_CP_CSQ_APER_PRIMARY + 0x200) ||
         (addr >= RADEON_CP_CSQ_APER_INDIRECT &&
@@ -1921,8 +2447,10 @@ static uint64_t radeon_mm_aper_read(void *opaque, hwaddr addr,
                                     unsigned int size)
 {
     RadeonState *s = opaque;
+    bool swap = radeon_mm_aper_swapped(s, addr);
 
-    if (!radeon_mm_aper_swapped(s, addr)) {
+    addr &= ATI_R100_MMIO_SIZE / 2 - 1;
+    if (!swap) {
         return radeon_mm_read(s, addr, size);
     }
     switch (size) {
@@ -1939,8 +2467,10 @@ static void radeon_mm_aper_write(void *opaque, hwaddr addr,
                               uint64_t data, unsigned int size)
 {
     RadeonState *s = opaque;
+    bool swap = radeon_mm_aper_swapped(s, addr);
 
-    if (!radeon_mm_aper_swapped(s, addr)) {
+    addr &= ATI_R100_MMIO_SIZE / 2 - 1;
+    if (!swap) {
         radeon_mm_write(s, addr, data, size);
         return;
     }
@@ -2040,6 +2570,13 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     if (!vga_common_init(vga, OBJECT(s), errp)) {
         return;
     }
+    /*
+     * The modes of the CRTC go through the VBE registers without touching
+     * the VGA's; a sequencer reset leaves them, as firmware does when it
+     * goes back to its VGA console.
+     */
+    vga->vbe_legacy_mode_switch = true;
+    vga->vbe_keep_legacy_regs = true;
     vga_init(vga, OBJECT(s), pci_address_space(dev),
              pci_address_space_io(dev), true);
     vga->con = qemu_graphic_console_create(DEVICE(s), 0, s->vga.hw_ops, vga);
@@ -2126,12 +2663,51 @@ static void radeon_vga_reset(DeviceState *dev)
 {
     RadeonState *s = RADEON(dev);
 
-    /* the frame timer runs all the time, see radeon_vga_vblank_irq() */
-    timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              NANOSECONDS_PER_SECOND / 60);
+    /* a DDC transfer in flight ends */
+    i2c_end_transfer(s->bbi2c.bus);
+    bitbang_i2c_init(&s->bbi2c, s->bbi2c.bus);
+
+    /* the display registers take their reset values */
     s->regs.gen_int_cntl = 0;
     s->regs.gen_int_status = 0;
+    s->regs.crtc_gen_cntl = RADEON_CRTC_GEN_CNTL_RESET;
+    s->regs.crtc_ext_cntl = 0;
+    s->regs.dac_cntl = RADEON_DAC_CNTL_RESET;
+    s->regs.dac_ext_cntl = 0;
+    s->regs.dac_macro_cntl = 0;
+    s->regs.gpio_vga_ddc = BIT(8) | BIT(9);
+    s->regs.gpio_dvi_ddc = BIT(8) | BIT(9);
+    s->regs.gpio_monid = BIT(9) | BIT(10);
+    s->regs.crtc_h_total_disp = 0;
+    s->regs.crtc_h_sync_strt_wid = 0;
+    s->regs.crtc_v_total_disp = 0;
+    s->regs.crtc_v_sync_strt_wid = 0;
+    s->regs.crtc_offset = 0;
+    s->regs.crtc_offset_cntl = RADEON_CRTC_OFFSET_CNTL_RESET;
+    s->regs.crtc_pitch = 0;
+    s->regs.cur_offset = 0;
+    s->regs.cur_hv_pos = 0;
+    s->regs.cur_hv_offs = 0;
+    s->regs.cur_color0 = 0;
+    s->regs.cur_color1 = 0;
+    s->crtc_offset_active = 0;
+    s->crtc_pitch_active = 0;
+    s->crtc_frame_start_ns = 0;
+    s->crtc_event_line = 0;
+    s->crtc_frame = 0;
+    s->crtc_vline = 0;
+    s->crtc_vblank_save = false;
+    s->cursor_size = 0;
+    s->cursor_offset = 0;
+    s->cursor_hv_offs = 0;
+    s->vga.force_shadow = false;
+    if (!s->cursor_guest_mode) {
+        qemu_console_set_mouse(s->vga.con, 0, 0, false);
+    }
     radeon_vga_update_irq(s);
+    /* the frame timer runs all the time, see radeon_vga_vblank_irq() */
+    timer_del(&s->vblank_timer);
+    radeon_crtc_start(s);
 
     /* reset vga */
     vga_common_reset(&s->vga);
@@ -2147,10 +2723,12 @@ static void radeon_vga_reset(DeviceState *dev)
     radeon_cp_reset(s);
     memset(&s->tcl, 0, sizeof(s->tcl));
     s->vis_pin = false;
+    s->vga.big_endian_fb = s->vga.default_endian_fb;
     /*
-     * PLL registers (CLOCK_CNTL_INDEX/DATA): only stored. The dividers are
-     * a 27 MHz reference / 12, as on many Radeons, so drivers that work
-     * out the clocks from them don't divide by zero.
+     * The PLL dividers are a 27 MHz reference / 12, as on many Radeons, so
+     * drivers that work out the clocks from them don't divide by zero.
+     * They are not in use until the guest programs the PLL: until then
+     * the frame is 60 Hz.
      */
     s->regs.clock_cntl_index = 0;
     memset(s->regs.pll, 0, sizeof(s->regs.pll));
@@ -2158,6 +2736,7 @@ static void radeon_vga_reset(DeviceState *dev)
     s->regs.pll[PPLL_DIV_3] = 0x00030060;
     s->regs.pll[P2PLL_REF_DIV] = 12;
     s->regs.pll[X_MPLL_REF_FB_DIV] = 0x0058580c;
+    memset(s->pll_active, 0, sizeof(s->pll_active));
 }
 
 static void radeon_vga_exit(PCIDevice *dev)
