@@ -8,13 +8,11 @@
  */
 
 /*
- * The radeon device: the Radeon 7000 (rv100) and the R200 family (rv250,
- * the Mobility Radeon 9000 of the Sam440ep, and rv280, the Radeon 9250),
- * with the command processor, the 3D and TCL engines and the byte swap
- * model that the AmigaOS and MorphOS drivers need. It grew out of ati-vga,
- * which serves the Rage 128 Pro, the Radeon 7500 and the ES1000 and its own
- * rv100 for other guests; the two share only the register names of
- * ati_dbg.c.
+ * The radeon device: every chip of the R100 and R200 generations (the
+ * Radeon 7000 to 9250, their Mobility, FireGL and IGP parts and the
+ * ES1000), with the command processor, the 3D and TCL engines and the byte
+ * swap model that the AmigaOS and MorphOS drivers need. ati-vga serves the
+ * Rage 128 and older; the two share only the register names of ati_dbg.c.
  */
 
 #include "qemu/osdep.h"
@@ -39,14 +37,91 @@
 #define DEFAULT_X_PIXMAN 0
 #endif
 
-static const struct {
-    const char *name;
-    uint16_t dev_id;
-} radeon_model_aliases[] = {
-    { "rv100", PCI_DEVICE_ID_ATI_RADEON_QY },
-    { "rv250", PCI_DEVICE_ID_ATI_RADEON_LF },
-    { "rv280", PCI_DEVICE_ID_ATI_RADEON_9250 },
+/*
+ * Every chip of the R100 and R200 generations: the IDs of Linux's radeon
+ * driver, and 516C and 5963, which only Mac OS X's ATIRadeon8500.kext
+ * knows. subsys_id is the board ID of ATI's own cards where a driver
+ * looks for it: the Windows 98 driver only takes a Radeon VE as 1002:013A,
+ * the AIX driver only an ES1000 as 1002:515E.
+ */
+static const RadeonModel radeon_models[] = {
+    { 0x5144, RADEON_R100, RADEON_SINGLE_CRTC, 0x008a, "r100",
+      "Radeon QD (7200)" },
+    { 0x5145, RADEON_R100, RADEON_SINGLE_CRTC, 0, NULL, "Radeon QE" },
+    { 0x5146, RADEON_R100, RADEON_SINGLE_CRTC, 0, NULL, "Radeon QF" },
+    { 0x5147, RADEON_R100, RADEON_SINGLE_CRTC, 0, NULL, "Radeon QG" },
+    { 0x5159, RADEON_RV100, 0, 0x013a, "rv100", "Radeon 7000 / VE" },
+    { 0x515a, RADEON_RV100, 0, 0, NULL, "Radeon VE QZ" },
+    { 0x515e, RADEON_RV100, RADEON_SINGLE_CRTC | RADEON_PM_CAP, 0x515e,
+      "es1000", "ES1000" },
+    { 0x5969, RADEON_RV100, RADEON_SINGLE_CRTC, 0, NULL, "ES1000 (5969)" },
+    { 0x4c59, RADEON_RV100, RADEON_MOBILITY, 0, "m6", "Mobility M6 LY" },
+    { 0x4c5a, RADEON_RV100, RADEON_MOBILITY, 0, NULL, "Mobility M6 LZ" },
+    { 0x4136, RADEON_RS100, RADEON_IGP, 0, "rs100", "IGP 320 (A)" },
+    { 0x4336, RADEON_RS100, RADEON_IGP | RADEON_MOBILITY, 0, NULL,
+      "IGP 320M" },
+    { 0x5157, RADEON_RV200, 0, 0x013a, "rv200", "Radeon 7500" },
+    { 0x5158, RADEON_RV200, 0, 0, NULL, "Radeon 7500 QX" },
+    { 0x4c57, RADEON_RV200, RADEON_MOBILITY, 0, "m7", "Mobility M7 LW" },
+    { 0x4c58, RADEON_RV200, RADEON_MOBILITY, 0, NULL,
+      "Mobility FireGL 7800" },
+    { 0x4137, RADEON_RS200, RADEON_IGP, 0, "rs200", "IGP 340" },
+    { 0x4237, RADEON_RS200, RADEON_IGP, 0, NULL, "IGP 340 (B)" },
+    { 0x4337, RADEON_RS200, RADEON_IGP | RADEON_MOBILITY, 0, NULL,
+      "IGP 340M" },
+    { 0x4437, RADEON_RS200, RADEON_IGP | RADEON_MOBILITY, 0, NULL,
+      "Mobility 7000 IGP" },
+    { 0x514c, RADEON_R200, 0, 0, "r200", "Radeon 8500 QL" },
+    { 0x514d, RADEON_R200, 0, 0, NULL, "Radeon 9100 QM" },
+    { 0x5148, RADEON_R200, 0, 0, NULL, "FireGL 8800 QH" },
+    { 0x4242, RADEON_R200, 0, 0, NULL, "All-In-Wonder 8500 DV" },
+    { 0x516c, RADEON_R200, 0, 0, NULL, "Radeon 8500 (Mac)" },
+    { 0x4966, RADEON_RV250, 0, 0, "rv250d", "Radeon 9000 If" },
+    { 0x4967, RADEON_RV250, 0, 0, NULL, "Radeon 9000 Ig" },
+    { 0x4c64, RADEON_RV250, RADEON_MOBILITY, 0, NULL, "Mobility M9 Ld" },
+    { 0x4c66, RADEON_RV250, RADEON_MOBILITY, 0, "rv250", "Mobility M9 Lf" },
+    { 0x4c67, RADEON_RV250, RADEON_MOBILITY, 0, NULL, "Mobility M9 Lg" },
+    { 0x5834, RADEON_RS300, RADEON_IGP, 0, "rs300", "IGP 9100" },
+    { 0x5835, RADEON_RS300, RADEON_IGP | RADEON_MOBILITY, 0, NULL,
+      "Mobility 9100 IGP" },
+    { 0x7834, RADEON_RS300, RADEON_IGP, 0, NULL, "IGP 9100 PRO (RS350)" },
+    { 0x7835, RADEON_RS300, RADEON_IGP | RADEON_MOBILITY, 0, NULL,
+      "Mobility 9000 IGP (RS350)" },
+    { 0x5960, RADEON_RV280, 0, 0, "rv280", "Radeon 9250 / 9200 PRO" },
+    { 0x5961, RADEON_RV280, 0, 0, "rv280b", "Radeon 9200" },
+    { 0x5962, RADEON_RV280, 0, 0, NULL, "Radeon 9200 (5962)" },
+    { 0x5963, RADEON_RV280, 0, 0, NULL, "Radeon 9200 (Mac)" },
+    { 0x5964, RADEON_RV280, 0, 0, NULL, "Radeon 9200 SE" },
+    { 0x5965, RADEON_RV280, 0, 0, NULL, "FireMV 2200" },
+    { 0x5c61, RADEON_RV280, RADEON_MOBILITY, 0, NULL, "Mobility M9+ (5C61)" },
+    { 0x5c63, RADEON_RV280, RADEON_MOBILITY, 0, "m9plus",
+      "Mobility M9+ (5C63)" },
 };
+
+const RadeonModel *radeon_find_model(uint16_t dev_id)
+{
+    for (int i = 0; i < ARRAY_SIZE(radeon_models); i++) {
+        if (radeon_models[i].dev_id == dev_id) {
+            return &radeon_models[i];
+        }
+    }
+    return NULL;
+}
+
+static const RadeonModel *radeon_find_alias(const char *name)
+{
+    char *end;
+    unsigned long id;
+
+    for (int i = 0; i < ARRAY_SIZE(radeon_models); i++) {
+        if (radeon_models[i].alias && !strcmp(radeon_models[i].alias, name)) {
+            return &radeon_models[i];
+        }
+    }
+    /* or the device ID itself, model=5157 or model=0x5157 */
+    id = strtoul(name, &end, 16);
+    return *name && !*end && id <= 0xffff ? radeon_find_model(id) : NULL;
+}
 
 enum { VGA_MODE, EXT_MODE };
 
@@ -68,14 +143,6 @@ static int radeon_nonsurf_xm(RadeonState *s);
 /* the display reads the visible buffer in the order it is kept in */
 static bool radeon_big_endian_fb(RadeonState *s)
 {
-    if (!radeon_is_r100_r200(s)) {
-        /* the Radeon has the aperture swap controls in SURFACE_CNTL */
-        return s->regs.config_cntl & (APER_0_ENDIAN | APER_1_ENDIAN) ||
-               s->regs.surface_cntl & (NONSURF_AP0_SWP_16BPP |
-                                       NONSURF_AP0_SWP_32BPP |
-                                       NONSURF_AP1_SWP_16BPP |
-                                       NONSURF_AP1_SWP_32BPP);
-    }
     return (s->vis_pin ? s->vis_xm : radeon_nonsurf_xm(s)) != 0;
 }
 
@@ -147,10 +214,6 @@ int radeon_vram_xm(RadeonState *s, uint32_t off)
     uint32_t lo, hi;
     int n, xm;
 
-    if (!radeon_is_r100_r200(s)) {
-        /* all of the memory is kept in the byte order of the display */
-        return s->vga.big_endian_fb ? 3 : 0;
-    }
     for (n = 0; n < ATI_SURFACES; n++) {
         if (radeon_surface(s, n, &lo, &hi, &xm) && off >= lo && off <= hi) {
             return xm;
@@ -295,7 +358,7 @@ static void radeon_nonsurf_reswap(RadeonState *s, int from, int to)
     int n, i, k = 0, xm, bpp = 0, cur, target;
     bool vis;
 
-    if (from == to || !radeon_is_r100_r200(s)) {
+    if (from == to) {
         return;
     }
     for (n = 0; n < ATI_SURFACES; n++) {
@@ -515,13 +578,6 @@ static uint32_t radeon_cursor_mode(RadeonState *s)
 {
     uint32_t mode = s->regs.crtc_gen_cntl & CRTC_CUR_MODE_MASK;
 
-    if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-        return 0;
-    }
-    /* the ARGB modes only on the R100 and R200, the others show mono */
-    if (!radeon_is_r100_r200(s) && mode != CRTC_CUR_MODE_24BPP_AND) {
-        return 0;
-    }
     return mode;
 }
 
@@ -623,38 +679,16 @@ static uint32_t radeon_cursor_hash(RadeonState *s)
 }
 
 /*
- * The cursor engine reads the frame buffer as the card stores it. When the
- * aperture swaps bytes, LEMU keeps the frame buffer in the guest's byte
- * order (big_endian_fb), so a read by the card swaps them back: byte n as
- * the card sees it is byte n ^ 3 here (32 bpp swap) or n ^ 1 (16 bpp swap).
- * HP-UX 11.31 sets the 32 bpp swap and writes its mono cursor through it.
- */
-static unsigned radeon_fb_swap_xor(RadeonState *s)
-{
-    if (!s->vga.big_endian_fb) {
-        return 0;
-    }
-    if ((s->regs.config_cntl & APER_0_ENDIAN) == 2 ||
-        (s->regs.config_cntl & APER_1_ENDIAN) == 8 ||
-        s->regs.surface_cntl & (NONSURF_AP0_SWP_32BPP |
-                                NONSURF_AP1_SWP_32BPP)) {
-        return 3;
-    }
-    return 1;
-}
-
-/*
  * One line of a mono cursor plane: 64 pixels, the leftmost in the top bit.
- * The R100 and R200 keep the frame buffer in their own swap model and read
- * the mono planes as they are stored, as they did before.
+ * The frame buffer is kept in the card's own swap model, so the mono planes
+ * are read as they are stored.
  */
 static uint64_t radeon_cursor_bits(RadeonState *s, uint32_t off)
 {
-    unsigned x = radeon_is_r100_r200(s) ? 0 : radeon_fb_swap_xor(s);
     uint64_t v = 0;
 
     for (int i = 0; i < 8; i++) {
-        v = v << 8 | s->vga.vram_ptr[(off + i) ^ x];
+        v = v << 8 | s->vga.vram_ptr[off + i];
     }
     return v;
 }
@@ -881,11 +915,6 @@ static void radeon_vga_vblank_irq(void *opaque)
      * waits for VSYNC). The others only run the timer while the VBLANK
      * interrupt is on.
      */
-    if (!radeon_is_r100_r200(s)) {
-        s->regs.gen_int_status |= CRTC_VBLANK_INT;
-        radeon_vga_update_irq(s);
-        return;
-    }
     s->regs.gen_int_status |= CRTC_VBLANK_INT | CRTC_VSYNC_INT |
                               RADEON_CRTC2_VBLANK_STAT;
     radeon_vga_update_irq(s);
@@ -944,9 +973,6 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case BIOS_0_SCRATCH ... BUS_CNTL - 1:
     {
         int i = (addr - BIOS_0_SCRATCH) / 4;
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF && i > 3) {
-            break;
-        }
         val = radeon_reg_read_offs(s->regs.bios_scratch[i],
                                 addr - (BIOS_0_SCRATCH + i * 4), size);
         break;
@@ -1022,9 +1048,7 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         val = 5;
         break;
     case MEM_SDRAM_MODE_REG:
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            val = BIT(28) | BIT(20);
-        }
+        val = BIT(28) | BIT(20);
         break;
     case GPIOPAD_Y:
         if (s->dev_id == PCI_DEVICE_ID_ATI_RADEON_ES1000) {
@@ -1091,9 +1115,6 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case DST_PITCH:
         val = s->regs.dst_pitch;
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            val |= s->regs.dst_tile << 16;
-        }
         break;
     case DST_WIDTH:
         val = s->regs.dst_width;
@@ -1127,9 +1148,6 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case SRC_PITCH:
         val = s->regs.src_pitch;
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            val |= s->regs.src_tile << 16;
-        }
         break;
     case DP_BRUSH_BKGD_CLR:
         val = s->regs.dp_brush_bkgd_clr;
@@ -1163,12 +1181,9 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
         val = s->regs.dp_write_mask;
         break;
     case DEFAULT_OFFSET:
-        val = s->regs.default_offset;
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            val >>= 10;
-            val |= s->regs.default_pitch << 16;
-            val |= s->regs.default_tile << 30;
-        }
+        val = s->regs.default_offset >> 10;
+        val |= s->regs.default_pitch << 16;
+        val |= s->regs.default_tile << 30;
         break;
     case DEFAULT_PITCH:
         val = s->regs.default_pitch;
@@ -1207,7 +1222,7 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
          * On the R100 and R200, registers we do not model read back what
          * was written; on the others they read 0.
          */
-        if (radeon_is_r100_r200(s) && !radeon_cp_mm_read(s, addr, size, &val) &&
+        if (!radeon_cp_mm_read(s, addr, size, &val) &&
             addr < memory_region_size(&s->mm)) {
             val = radeon_reg_read_offs(s->mmregs[addr / 4], addr & 3, size);
         }
@@ -1297,43 +1312,29 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case BIOS_0_SCRATCH ... BUS_CNTL - 1:
     {
         int i = (addr - BIOS_0_SCRATCH) / 4;
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF && i > 3) {
-            break;
-        }
         radeon_reg_write_offs(&s->regs.bios_scratch[i],
                            addr - (BIOS_0_SCRATCH + i * 4), data, size);
         break;
     }
     case GEN_INT_CNTL:
         s->regs.gen_int_cntl = data;
-        if (radeon_is_r100_r200(s)) {
-            /* the frame timer always runs, see radeon_vga_vblank_irq() */
-            radeon_vga_update_irq(s);
-        } else if (data & CRTC_VBLANK_INT) {
-            radeon_vga_vblank_irq(s);
-        } else {
-            timer_del(&s->vblank_timer);
-            radeon_vga_update_irq(s);
-        }
+        /* the frame timer always runs, see radeon_vga_vblank_irq() */
+        radeon_vga_update_irq(s);
         break;
     case GEN_INT_STATUS:
-        if (radeon_is_r100_r200(s)) {
-            bool fire = data & RADEON_SW_INT_FIRE;
+    {
+        bool fire = data & RADEON_SW_INT_FIRE;
 
-            /* SW_INT_TEST is acked by writing it, as the other bits */
-            data &= (0xfc080effUL | RADEON_SW_INT_TEST) & ~RADEON_SW_INT_FIRE;
-            s->regs.gen_int_status &= ~data;
-            if (fire) {
-                /* the CP writes this to raise an interrupt (fences) */
-                s->regs.gen_int_status |= RADEON_SW_INT_TEST;
-            }
-        } else {
-            data &= (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF ?
-                     0x000f040fUL : 0xfc080effUL);
-            s->regs.gen_int_status &= ~data;
+        /* SW_INT_TEST is acked by writing it, as the other bits */
+        data &= (0xfc080effUL | RADEON_SW_INT_TEST) & ~RADEON_SW_INT_FIRE;
+        s->regs.gen_int_status &= ~data;
+        if (fire) {
+            /* the CP writes this to raise an interrupt (fences) */
+            s->regs.gen_int_status |= RADEON_SW_INT_TEST;
         }
         radeon_vga_update_irq(s);
         break;
+    }
     case CRTC_GEN_CNTL ... CRTC_GEN_CNTL + 3:
     {
         uint32_t val = s->regs.crtc_gen_cntl;
@@ -1365,7 +1366,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         }
         if ((val ^ s->regs.crtc_gen_cntl) &
             (CRTC2_EXT_DISP_EN | CRTC2_EN |
-             (radeon_is_r100_r200(s) ? CRTC_PIX_WIDTH_MASK : 0))) {
+             CRTC_PIX_WIDTH_MASK)) {
             /* MorphOS changes the depth while the CRTC stays on */
             radeon_vga_switch_mode(s);
         }
@@ -1401,34 +1402,20 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
      * the enable bits are changed or output bits changed while enabled.
      */
     case GPIO_VGA_DDC ... GPIO_VGA_DDC + 3:
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            /* FIXME: Maybe add a property to select VGA or DVI port? */
-        }
+        /* FIXME: Maybe add a property to select VGA or DVI port? */
         break;
     case GPIO_DVI_DDC ... GPIO_DVI_DDC + 3:
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            radeon_reg_write_offs(&s->regs.gpio_dvi_ddc,
-                               addr - GPIO_DVI_DDC, data, size);
-            if ((addr <= GPIO_DVI_DDC + 2 && addr + size > GPIO_DVI_DDC + 2) ||
-                (addr == GPIO_DVI_DDC && (s->regs.gpio_dvi_ddc & 0x30000))) {
-                s->regs.gpio_dvi_ddc = radeon_i2c(&s->bbi2c,
-                                               s->regs.gpio_dvi_ddc, 0);
-            }
+        radeon_reg_write_offs(&s->regs.gpio_dvi_ddc,
+                              addr - GPIO_DVI_DDC, data, size);
+        if ((addr <= GPIO_DVI_DDC + 2 && addr + size > GPIO_DVI_DDC + 2) ||
+            (addr == GPIO_DVI_DDC && (s->regs.gpio_dvi_ddc & 0x30000))) {
+            s->regs.gpio_dvi_ddc = radeon_i2c(&s->bbi2c,
+                                              s->regs.gpio_dvi_ddc, 0);
         }
         break;
     case GPIO_MONID ... GPIO_MONID + 3:
-        /* FIXME What does Radeon have here? */
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            /* Rage128p accesses DDC via MONID(1-2) with additional mask bit */
-            radeon_reg_write_offs(&s->regs.gpio_monid,
-                               addr - GPIO_MONID, data, size);
-            if ((s->regs.gpio_monid & BIT(25)) &&
-                ((addr <= GPIO_MONID + 2 && addr + size > GPIO_MONID + 2) ||
-                 (addr == GPIO_MONID && (s->regs.gpio_monid & 0x60000)))) {
-                s->regs.gpio_monid = radeon_i2c(&s->bbi2c,
-                                                s->regs.gpio_monid, 1);
-            }
-        }
+        radeon_reg_write_offs(&s->regs.gpio_monid, addr - GPIO_MONID, data,
+                              size);
         break;
     case PALETTE_INDEX ... PALETTE_INDEX + 3:
         if (size == 4) {
@@ -1465,28 +1452,28 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         break;
     }
     case 0x2200 ... 0x220f: /* SE_TCL_VECTOR/SCALAR_INDX/DATA_REG */
-        if (radeon_is_r100_r200(s) && size == 4 && !(addr & 3)) {
+        if (size == 4 && !(addr & 3)) {
             s->mmregs[addr / 4] = data;
             trace_radeon_reg_store(addr, data);
             radeon_tcl_write(s, addr, data);
         }
         break;
     case SURFACE_CNTL:
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            int xm = radeon_nonsurf_xm(s);
+    {
+        int xm = radeon_nonsurf_xm(s);
 
-            trace_radeon_reg_store(addr, data);
-            s->regs.surface_cntl = data;
-            radeon_nonsurf_reswap(s, xm, radeon_nonsurf_xm(s));
-            if (s->mode == EXT_MODE) {
-                s->vga.big_endian_fb = radeon_big_endian_fb(s);
-            }
+        trace_radeon_reg_store(addr, data);
+        s->regs.surface_cntl = data;
+        radeon_nonsurf_reswap(s, xm, radeon_nonsurf_xm(s));
+        if (s->mode == EXT_MODE) {
+            s->vga.big_endian_fb = radeon_big_endian_fb(s);
         }
         break;
+    }
     case CRTC_H_TOTAL_DISP:
         if (s->regs.crtc_h_total_disp != (data & 0x07ff07ff)) {
             s->regs.crtc_h_total_disp = data & 0x07ff07ff;
-            if (radeon_is_r100_r200(s) && s->mode == EXT_MODE) {
+            if (s->mode == EXT_MODE) {
                 radeon_vga_switch_mode(s);
             }
         }
@@ -1497,7 +1484,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case CRTC_V_TOTAL_DISP:
         if (s->regs.crtc_v_total_disp != (data & 0x0fff0fff)) {
             s->regs.crtc_v_total_disp = data & 0x0fff0fff;
-            if (radeon_is_r100_r200(s) && s->mode == EXT_MODE) {
+            if (s->mode == EXT_MODE) {
                 radeon_vga_switch_mode(s);
             }
         }
@@ -1509,7 +1496,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         radeon_vis_unpin(s);
         s->regs.crtc_offset = data & 0x87fffff8;
         radeon_vga_set_offset(&s->vga, s->regs.crtc_offset & 0x07ffffff);
-        if (radeon_is_r100_r200(s) && s->mode == EXT_MODE) {
+        if (s->mode == EXT_MODE) {
             s->vga.big_endian_fb = radeon_big_endian_fb(s);
         }
         break;
@@ -1608,15 +1595,10 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             s->regs.dst_offset = data & 0xfffffff0;
         break;
     case DST_PITCH:
-            s->regs.dst_pitch = data & 0x3fff;
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.dst_tile = (data >> 16) & 1;
-        }
+        s->regs.dst_pitch = data & 0x3fff;
         break;
     case DST_TILE:
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.dst_tile = data & 3;
-        }
+        s->regs.dst_tile = data & 3;
         break;
     case DST_WIDTH:
         s->regs.dst_width = data & 0x3fff;
@@ -1638,26 +1620,14 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         s->regs.dst_y = data & 0x3fff;
         break;
     case SRC_PITCH_OFFSET:
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.src_offset = (data & 0x1fffff) << 5;
-            s->regs.src_pitch = (data & 0x7fe00000) >> 21;
-            s->regs.src_tile = data >> 31;
-        } else {
-            s->regs.src_offset = (data & 0x3fffff) << 10;
-            s->regs.src_pitch = (data & 0x3fc00000) >> 16;
-            s->regs.src_tile = (data >> 30) & 1;
-        }
+        s->regs.src_offset = (data & 0x3fffff) << 10;
+        s->regs.src_pitch = (data & 0x3fc00000) >> 16;
+        s->regs.src_tile = (data >> 30) & 1;
         break;
     case DST_PITCH_OFFSET:
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.dst_offset = (data & 0x1fffff) << 5;
-            s->regs.dst_pitch = (data & 0x7fe00000) >> 21;
-            s->regs.dst_tile = data >> 31;
-        } else {
-            s->regs.dst_offset = (data & 0x3fffff) << 10;
-            s->regs.dst_pitch = (data & 0x3fc00000) >> 16;
-            s->regs.dst_tile = data >> 30;
-        }
+        s->regs.dst_offset = (data & 0x3fffff) << 10;
+        s->regs.dst_pitch = (data & 0x3fc00000) >> 16;
+        s->regs.dst_tile = data >> 30;
         break;
     case SRC_Y_X:
         s->regs.src_x = data & 0x3fff;
@@ -1716,10 +1686,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             s->regs.src_offset = data & 0xfffffff0;
         break;
     case SRC_PITCH:
-            s->regs.src_pitch = data & 0x3fff;
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.src_tile = (data >> 16) & 1;
-        }
+        s->regs.src_pitch = data & 0x3fff;
         break;
     case DP_BRUSH_BKGD_CLR:
         s->regs.dp_brush_bkgd_clr = data;
@@ -1763,22 +1730,11 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
                            (data & BIT(2) ? DST_Y_MAJOR : 0);
         break;
     case DEFAULT_OFFSET:
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.default_offset = data & 0xfffffff0;
-        } else {
-            /* Radeon has DEFAULT_PITCH_OFFSET here like DST_PITCH_OFFSET */
-            s->regs.default_offset = (data & 0x3fffff) << 10;
-            s->regs.default_pitch = (data & 0x3fc00000) >> 16;
-            s->regs.default_tile = data >> 30;
-        }
+        /* Radeon has DEFAULT_PITCH_OFFSET here like DST_PITCH_OFFSET */
+        s->regs.default_offset = (data & 0x3fffff) << 10;
+        s->regs.default_pitch = (data & 0x3fc00000) >> 16;
+        s->regs.default_tile = data >> 30;
         radeon_update_default_pitch_offset(s);
-        break;
-    case DEFAULT_PITCH:
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.default_pitch = data & 0x3fff;
-            s->regs.default_tile = (data >> 16) & 1;
-            radeon_update_default_pitch_offset(s);
-        }
         break;
     case DEFAULT_SC_BOTTOM_RIGHT:
         s->regs.default_sc_right = data & 0x3fff;
@@ -1815,9 +1771,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         s->regs.src_sc_bottom = data & 0x3fff;
         break;
     case RBBM_GUICNTL:
-        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->regs.rbbm_guicntl = data & HOST_DATA_SWAP_MASK;
-        }
+        s->regs.rbbm_guicntl = data & HOST_DATA_SWAP_MASK;
         break;
     case HOST_DATA0:
     case HOST_DATA1:
@@ -1852,15 +1806,14 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         }
         break;
     case SURFACE0_LOWER_BOUND ... SURFACE0_LOWER_BOUND + ATI_SURFACES * 0x10 - 1:
-        if ((addr & 0xf) && radeon_is_r100_r200(s)) {
+        if (addr & 0xf) {
             radeon_surface_write(s, addr, data, size);
             break;
         }
         /* fall through */
     default:
-        /* only the R100 and R200 keep what is written to other registers */
-        if (radeon_is_r100_r200(s) &&
-            !radeon_cp_mm_write(s, addr, data, size) &&
+        /* registers that are not modelled keep what is written */
+        if (!radeon_cp_mm_write(s, addr, data, size) &&
             addr < memory_region_size(&s->mm)) {
             uint32_t alias;
 
@@ -1888,11 +1841,10 @@ static bool radeon_mm_aper_swapped(RadeonState *s, hwaddr addr)
     if (!(s->regs.config_cntl & APER_REG_ENDIAN)) {
         return false;
     }
-    if (radeon_is_r100_r200(s) &&
-        ((addr >= RADEON_CP_CSQ_APER_PRIMARY &&
-          addr < RADEON_CP_CSQ_APER_PRIMARY + 0x200) ||
-         (addr >= RADEON_CP_CSQ_APER_INDIRECT &&
-          addr < RADEON_CP_CSQ_APER_INDIRECT + 0x100))) {
+    if ((addr >= RADEON_CP_CSQ_APER_PRIMARY &&
+         addr < RADEON_CP_CSQ_APER_PRIMARY + 0x200) ||
+        (addr >= RADEON_CP_CSQ_APER_INDIRECT &&
+         addr < RADEON_CP_CSQ_APER_INDIRECT + 0x100)) {
         return false;
     }
     return true;
@@ -1957,35 +1909,39 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
 #endif
 
     if (s->model) {
-        int i;
-        for (i = 0; i < ARRAY_SIZE(radeon_model_aliases); i++) {
-            if (!strcmp(s->model, radeon_model_aliases[i].name)) {
-                s->dev_id = radeon_model_aliases[i].dev_id;
-                break;
+        s->chip = radeon_find_alias(s->model);
+        if (!s->chip) {
+            g_autoptr(GString) names = g_string_new("");
+            for (int i = 0; i < ARRAY_SIZE(radeon_models); i++) {
+                if (radeon_models[i].alias) {
+                    g_string_append_printf(names, " %s",
+                                           radeon_models[i].alias);
+                }
             }
+            error_setg(errp, "Unknown radeon model %s", s->model);
+            error_append_hint(errp, "Models:%s, or an R100 or R200 PCI "
+                              "device ID in hex\n", names->str);
+            return;
         }
-        if (i >= ARRAY_SIZE(radeon_model_aliases)) {
-            error_setg(errp, "Unknown radeon model %s, only rv100, rv250 "
-                       "and rv280 are supported", s->model);
+        s->dev_id = s->chip->dev_id;
+    } else {
+        s->chip = radeon_find_model(s->dev_id);
+        if (!s->chip) {
+            error_setg(errp, "Unknown radeon device id 0x%04x, not an R100 "
+                       "or R200", s->dev_id);
             return;
         }
     }
-    if (s->dev_id != PCI_DEVICE_ID_ATI_RADEON_QY &&
-        s->dev_id != PCI_DEVICE_ID_ATI_RADEON_LF &&
-        s->dev_id != PCI_DEVICE_ID_ATI_RADEON_9250) {
-        error_setg(errp, "Unknown radeon device id, only 0x5159, 0x4c66 "
-                   "and 0x5960 are supported");
-        return;
-    }
     pci_set_word(dev->config + PCI_DEVICE_ID, s->dev_id);
-    if (s->dev_id == PCI_DEVICE_ID_ATI_RADEON_ES1000) {
-        /* the AIX driver only accepts the subsystem ID of ATI's board */
-        pci_set_word(dev->config + PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID_ATI);
-        pci_set_word(dev->config + PCI_SUBSYSTEM_ID, s->dev_id);
+    pci_set_byte(dev->config + PCI_REVISION_ID, s->revision);
+    if (s->subsys_vendor || s->chip->subsys_id) {
+        pci_set_word(dev->config + PCI_SUBSYSTEM_VENDOR_ID,
+                     s->subsys_vendor ?: PCI_VENDOR_ID_ATI);
+        pci_set_word(dev->config + PCI_SUBSYSTEM_ID,
+                     s->subsys_id ?: s->chip->subsys_id);
     }
 
-    if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF &&
-        s->vga.vram_size_mb < 16) {
+    if (s->vga.vram_size_mb < 16) {
         warn_report("Too small video memory for device id");
         s->vga.vram_size_mb = 16;
     }
@@ -2011,24 +1967,15 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
 
     /* mmio register space */
     memory_region_init_io(&s->mm, OBJECT(s), &radeon_mm_ops, s, "radeon.mmregs",
-                          s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF ?
-                          ATI_RAGE128_MMIO_SIZE : ATI_R100_MMIO_SIZE);
+                          ATI_R100_MMIO_SIZE);
     s->mmregs = g_new0(uint32_t, memory_region_size(&s->mm) / 4);
     radeon_cp_init(s);
     /* io space is alias to beginning of mmregs */
     memory_region_init_alias(&s->io, OBJECT(s), "radeon.io", &s->mm, 0, 0x100);
 
-    /*
-     * The framebuffer is at the beginning of the linear aperture. For
-     * Rage128 the upper half of the aperture is reserved for an AGP
-     * window (which we do not emulate.)
-     */
+    /* the framebuffer is at the beginning of the linear aperture */
     if (!s->linear_aper_sz) {
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-            s->linear_aper_sz = ATI_RAGE128_LINEAR_APER_SIZE;
-        } else {
-            s->linear_aper_sz = ATI_R100_LINEAR_APER_SIZE;
-        }
+        s->linear_aper_sz = ATI_R100_LINEAR_APER_SIZE;
     }
     if (s->linear_aper_sz > 256 * MiB) {
         error_setg(errp, "x-linear-aper-size is too large (maximum 256 MiB)");
@@ -2079,15 +2026,11 @@ static void radeon_vga_reset(DeviceState *dev)
 {
     RadeonState *s = RADEON(dev);
 
-    if (radeon_is_r100_r200(s)) {
-        /* the frame timer runs all the time, see radeon_vga_vblank_irq() */
-        timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  NANOSECONDS_PER_SECOND / 60);
-        s->regs.gen_int_cntl = 0;
-        s->regs.gen_int_status = 0;
-    } else {
-        timer_del(&s->vblank_timer);
-    }
+    /* the frame timer runs all the time, see radeon_vga_vblank_irq() */
+    timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              NANOSECONDS_PER_SECOND / 60);
+    s->regs.gen_int_cntl = 0;
+    s->regs.gen_int_status = 0;
     radeon_vga_update_irq(s);
 
     /* reset vga */
@@ -2132,6 +2075,10 @@ static const Property radeon_vga_properties[] = {
     DEFINE_PROP_STRING("model", RadeonState, model),
     DEFINE_PROP_UINT16("x-device-id", RadeonState, dev_id,
                        PCI_DEVICE_ID_ATI_RADEON_QY),
+    /* 0: ATI's own board where the model has one, else QEMU's default */
+    DEFINE_PROP_UINT16("x-subsys-vendor", RadeonState, subsys_vendor, 0),
+    DEFINE_PROP_UINT16("x-subsys-id", RadeonState, subsys_id, 0),
+    DEFINE_PROP_UINT8("x-revision", RadeonState, revision, 0),
     DEFINE_PROP_BOOL("guest_hwcursor", RadeonState, cursor_guest_mode, false),
     DEFINE_PROP_BOOL("agp", RadeonState, agp, false),
     /* this is a debug option, prefer PROP_UINT over PROP_BIT for simplicity */
