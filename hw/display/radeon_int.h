@@ -235,6 +235,8 @@ typedef struct RadeonSurfAper {
     unsigned int tile;  /* as DST_TILE: 1 macro, 3 macro and micro */
 } RadeonSurfAper;
 
+#define ATI_PORT_DWORDS 0x4000
+
 /* the memory of the transform and lighting engine, and its write ports */
 typedef struct RadeonTCLState {
     float vec[ATI_TCL_VECTORS][4];
@@ -247,6 +249,15 @@ typedef struct RadeonTCLState {
     uint32_t scl_stride;
     RadeonAos aos[ATI_AOS_MAX];
     int naos;
+    /* the vertices written to SE_PORT_DATA since SE_VF_CNTL */
+    uint32_t port[ATI_PORT_DWORDS];
+    uint32_t port_count;
+    uint32_t port_expected;
+    /* the R100 fog table and its write index (FOG_TABLE_INDEX) */
+    uint8_t fog_table[256];
+    uint8_t fog_index;
+    /* the index buffer of 3D_INDX_BUFFER (R100 and R200) */
+    uint32_t ib_addr;
 } RadeonTCLState;
 
 struct RadeonState {
@@ -345,6 +356,10 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d,
                       uint32_t n);
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
                 bool write);
+bool radeon_3d_mm_read(RadeonState *s, hwaddr addr, unsigned size,
+                       uint32_t *val);
+bool radeon_3d_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
+                        unsigned size);
 bool radeon_cp_mm_read(RadeonState *s, hwaddr addr, unsigned size,
                     uint32_t *val);
 bool radeon_cp_mm_write(RadeonState *s, hwaddr addr, uint32_t data,

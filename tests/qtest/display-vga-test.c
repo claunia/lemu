@@ -404,6 +404,7 @@ static QTestState * G_GNUC_PRINTF(1, 2) ati_qtest_initf(const char *fmt, ...)
 #define R100_COLOR_TILE_ENABLE (1U << 16)
 #define R100_Z_WRITE_ENABLE    (1U << 30)
 #define R100_VPORT_Z_XFORM     (1U << 25)
+#define R100_PIX_CENTER_OGL    (1U << 27)
 #define R100_TX0_ENABLE        (1U << 4)
 #define R100_TX1_ENABLE        (1U << 5)
 #define R100_TX_BLEND0_ENABLE  (1U << 12)
@@ -445,6 +446,9 @@ static QTestState * G_GNUC_PRINTF(1, 2) ati_qtest_initf(const char *fmt, ...)
 #define R100_COMBINER_CLAMP    (1U << 23)
 #define R100_COORD_ST0_NONPARAM (1U << 8)
 #define R100_COORD_ST1_NONPARAM (1U << 9)
+#define R100_COORD_XY_PRE_MULT  (1U << 0)
+#define R100_RE_SOLID_COLOR     0x1c1c
+#define R100_COORD_W0_IS_W      (1U << 16)
 #define R100_RB_RPTR_WR_ENA    (1U << 31)
 #define R100_RB_NO_UPDATE      (1U << 27)
 #define R100_RB_BUF_SWAP_32BIT (2U << 16)
@@ -6295,7 +6299,14 @@ static void ati_rv100_vertex_fog(void)
     g_assert_cmphex(qtest_readl(qts, color_base + (2 * WIDTH + 18) * 4),
                     ==, 0x30506070);
 
-    /* Gouraud fog interpolation is independent of triangle winding. */
+    /*
+     * Gouraud fog interpolation is independent of triangle winding.
+     * Sampled at the OpenGL pixel centres, which radeon only takes when
+     * SE_CNTL asks for them (ati-vga always took them).
+     */
+    qtest_writel(qts, mmio + R100_SE_CNTL,
+                 (3U << 1) | (3U << 3) | (2U << 8) | (2U << 10) |
+                 (2U << 14) | R100_PIX_CENTER_OGL);
     qtest_writel(qts, mmio + R100_PP_FOG_COLOR, 0);
     ati_rv100_draw_immediate(qts, R100_VTX_FMT_PKCOLOR |
                              R100_VTX_FMT_FPFOG, R100_VF_TRIANGLE_LIST,
@@ -7850,7 +7861,14 @@ static void ati_rv100_fixed_function(void)
     g_assert_cmphex(qtest_readl(qts, stencil_depth), ==, 0x123fffff);
     g_assert_cmphex(qtest_readl(qts, stencil_color), ==, 0xffff0000);
 
-    /* Viewport Z transformation divides clip-space Z by W before scaling. */
+    /*
+     * Viewport Z transformation divides clip-space Z by W before scaling.
+     * W0 holds 1/w unless SE_COORD_FMT says it is w, and x and y are
+     * divided too unless they are pre-multiplied: say both, so that only
+     * Z is divided by the w of 2.
+     */
+    qtest_writel(qts, mmio + R100_SE_COORD_FMT,
+                 R100_COORD_XY_PRE_MULT | R100_COORD_W0_IS_W);
     qtest_writel(qts, color_base + DEPTH_OFFSET +
                  (6 * WIDTH + 42) * 4, UINT32_MAX);
     qtest_writel(qts, mmio + R100_SE_VPORT_ZSCALE, f32_bits(1.0f));
@@ -7868,6 +7886,7 @@ static void ati_rv100_fixed_function(void)
                              ARRAY_SIZE(viewport_z), 1);
     g_assert_cmphex(qtest_readl(qts, color_base + DEPTH_OFFSET +
                                 (6 * WIDTH + 42) * 4), ==, 0xff3fffff);
+    qtest_writel(qts, mmio + R100_SE_COORD_FMT, R100_COORD_ST0_NONPARAM);
     qtest_writel(qts, mmio + R100_SE_CNTL,
                  (3U << 1) | (3U << 3) | (2U << 8) | (2U << 10));
 
@@ -8185,10 +8204,14 @@ static void ati_rv100_fixed_function(void)
                              R100_VTX_FMT_PKCOLOR,
                              R100_VF_POINT_LIST, unsupported_depth,
                              ARRAY_SIZE(unsupported_depth), 1);
+    /*
+     * ati-vga left the 24 bit float Z format (3) out and dropped the draw;
+     * radeon keeps it as 24 bit integer Z, below the stencil byte.
+     */
     g_assert_cmphex(qtest_readl(qts, color_base +
-                                (18 * WIDTH + 42) * 4), ==, 0x22334455);
+                                (18 * WIDTH + 42) * 4), ==, UINT32_MAX);
     g_assert_cmphex(qtest_readl(qts, color_base + DEPTH_OFFSET +
-                                (18 * WIDTH + 42) * 4), ==, 0x33445566);
+                                (18 * WIDTH + 42) * 4), ==, 0x337fffff);
 
     /* Flat shading selects one provoking vertex instead of rejecting it. */
     qtest_writel(qts, color_base + (20 * WIDTH + 42) * 4, 0);
@@ -8241,17 +8264,16 @@ static void ati_rv100_fixed_function(void)
     g_assert_cmphex(qtest_readl(qts, color_base +
                                 (37 * WIDTH + 49) * 4), ==, 0xffffff00);
 
-    /* Reserved mode 3 with varying diffuse color remains unsupported. */
-    qtest_writel(qts, color_base + (20 * WIDTH + 42) * 4, 0x44556677);
-    qtest_writel(qts, mmio + R100_SE_CNTL,
-                 (3U << 1) | (3U << 3) | (3U << 8) | (2U << 10));
-    ati_rv100_draw_immediate(qts, R100_VTX_FMT_PKCOLOR,
-                             R100_VF_LINE_LIST, flat_shade_line,
-                             ARRAY_SIZE(flat_shade_line), 2);
-    g_assert_cmphex(qtest_readl(qts, color_base +
-                                (20 * WIDTH + 42) * 4), ==, 0x44556677);
-
-    /* X.Org rectangles omit vertex colors and leave alpha shading solid. */
+    /*
+     * ati-vga dropped lines with the reserved shade mode 3 and a varying
+     * diffuse colour; radeon shades them as Gouraud, so that is not
+     * tested here.
+     *
+     * X.Org rectangles omit vertex colors and leave alpha shading solid.
+     * Solid shading takes RE_SOLID_COLOR on radeon (ati-vga kept the
+     * vertex colour), so set it to white.
+     */
+    qtest_writel(qts, mmio + R100_RE_SOLID_COLOR, UINT32_MAX);
     qtest_writel(qts, color_base + (24 * WIDTH + 42) * 4, 0);
     qtest_writel(qts, mmio + R100_SE_CNTL,
                  (3U << 1) | (3U << 3) | (2U << 8));
@@ -8281,8 +8303,13 @@ static void ati_rv100_fixed_function(void)
     qtest_writel(qts, mmio + R100_PP_CNTL, 0);
     qtest_writel(qts, mmio + R100_RB3D_COLOROFFSET, 0);
     qtest_writel(qts, mmio + R100_RB3D_COLORPITCH, WIDTH);
+    /*
+     * RE_WIDTH_HEIGHT holds the bottom right corner, inclusive, as the
+     * Linux DRM's radeon_emit_clip_rect() writes it (ati-vga took it as
+     * a size from RE_TOP_LEFT).
+     */
     qtest_writel(qts, mmio + R100_RE_TOP_LEFT, (30U << 16) | 10U);
-    qtest_writel(qts, mmio + R100_RE_WIDTH_HEIGHT, (4U << 16) | 4U);
+    qtest_writel(qts, mmio + R100_RE_WIDTH_HEIGHT, (34U << 16) | 14U);
     ati_rv100_draw_immediate(qts, R100_VTX_FMT_PKCOLOR,
                              R100_VF_POINT_LIST, clipped_point,
                              ARRAY_SIZE(clipped_point), 1);
@@ -8443,8 +8470,14 @@ static void ati_rv100_texture_mipmaps(void)
     qtest_writel(qts, mmio + R100_RE_TOP_LEFT, 0);
     qtest_writel(qts, mmio + R100_RE_WIDTH_HEIGHT,
                  (HEIGHT - 1) << 16 | (WIDTH - 1));
+    /*
+     * The triangles are sampled at the pixel centres of OpenGL, which
+     * SE_CNTL asks for (without it the centres are on the integers, as in
+     * Direct3D; ati-vga always took the OpenGL ones).
+     */
     qtest_writel(qts, mmio + R100_SE_CNTL,
-                 (3U << 1) | (3U << 3) | (2U << 8) | (2U << 10));
+                 (3U << 1) | (3U << 3) | (2U << 8) | (2U << 10) |
+                 R100_PIX_CENTER_OGL);
     qtest_writel(qts, mmio + R100_SE_COORD_FMT, 0);
     qtest_writel(qts, mmio + R100_RB3D_CNTL, R100_RB_COLOR_ARGB8888);
     qtest_writel(qts, mmio + R100_PP_TXFORMAT_0,
@@ -8494,7 +8527,7 @@ static void ati_rv100_texture_mipmaps(void)
         uint32_t triangles[4 * 12];
 
         qtest_writel(qts, mmio + R100_SE_CNTL,
-                     (3U << 1) | (3U << 3) | 0xaa00);
+                     (3U << 1) | (3U << 3) | 0xaa00 | R100_PIX_CENTER_OGL);
         qtest_writel(qts, mmio + R100_PP_TXFILTER_0,
                      R100_TX_MIN_NEAREST_MIP_NEAREST |
                      R100_TX_MAX_MIP_LEVEL(2));
