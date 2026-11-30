@@ -28,6 +28,7 @@
 #include "qapi/error.h"
 #include "ui/console.h"
 #include "trace.h"
+#include "migration/vmstate.h"
 
 #define ATI_DEBUG_HW_CURSOR 0
 
@@ -2186,6 +2187,26 @@ static const Property radeon_vga_properties[] = {
     DEFINE_EDID_PROPERTIES(RadeonState, i2cddc.edid_info),
 };
 
+/*
+ * Other parts of the chip add their state as subsections. The frame buffer
+ * goes with the RAM.
+ */
+static const VMStateDescription vmstate_radeon = {
+    .name = "radeon",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(dev, RadeonState),
+        VMSTATE_STRUCT(vga, RadeonState, 0, vmstate_vga_common,
+                       VGACommonState),
+        VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_radeon_2d,
+        NULL
+    },
+};
+
 static void radeon_vga_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -2194,6 +2215,7 @@ static void radeon_vga_class_init(ObjectClass *klass, const void *data)
     device_class_set_legacy_reset(dc, radeon_vga_reset);
     device_class_set_props(dc, radeon_vga_properties);
     dc->hotpluggable = false;
+    dc->vmsd = &vmstate_radeon;
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
 
     k->class_id = PCI_CLASS_DISPLAY_VGA;
