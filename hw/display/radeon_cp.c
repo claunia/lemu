@@ -439,7 +439,14 @@ static uint32_t radeon_cp_xy(RadeonState *s, uint32_t xy, uint32_t wh)
     return ((uint32_t)x & 0x3fff) << 16 | ((uint32_t)y & 0x3fff);
 }
 
-static bool radeon_cp_paint(RadeonState *s, const uint32_t *d, uint32_t n)
+/*
+ * CNTL_PAINT_MULTI gives each rectangle as X:Y and W:H, as X.Org uses it.
+ * CNTL_PAINT gives its corners instead: the top left as Y:X and the bottom
+ * right, which is not drawn, as Y:X. ATI's Windows 98 driver fills with it
+ * (its clock: the corner is one past the bottom right of the scissor).
+ */
+static bool radeon_cp_paint(RadeonState *s, uint8_t op, const uint32_t *d,
+                            uint32_t n)
 {
     RadeonCPSettings st;
     uint32_t i;
@@ -454,8 +461,21 @@ static bool radeon_cp_paint(RadeonState *s, const uint32_t *d, uint32_t n)
     radeon_cp_settings_apply(s, d, &st);
     radeon_cp_mono_apply(s, st.gui, d + st.dwords);
     for (; i < n; i += 2) {
-        radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, d[i], d[i + 1]));
-        radeon_cp_reg(s, DST_WIDTH_HEIGHT, d[i + 1]);
+        uint32_t xy = d[i], wh = d[i + 1];
+
+        if (op == CP3_CNTL_PAINT) {
+            int y1 = sextract32(d[i], 16, 16), x1 = sextract32(d[i], 0, 16);
+            int y2 = sextract32(d[i + 1], 16, 16);
+            int x2 = sextract32(d[i + 1], 0, 16);
+
+            if (x2 <= x1 || y2 <= y1) {
+                continue;
+            }
+            xy = (uint32_t)(x1 & 0xffff) << 16 | (y1 & 0xffff);
+            wh = (uint32_t)(x2 - x1) << 16 | (y2 - y1);
+        }
+        radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, xy, wh));
+        radeon_cp_reg(s, DST_WIDTH_HEIGHT, wh);
     }
     return true;
 }
@@ -1001,7 +1021,7 @@ static bool radeon_cp_type3(RadeonState *s, uint32_t hdr, const uint32_t *d,
         return radeon_cp_load_palette(s, d, n);
     case CP3_CNTL_PAINT:
     case CP3_CNTL_PAINT_MULTI:
-        return radeon_cp_paint(s, d, n);
+        return radeon_cp_paint(s, op, d, n);
     case CP3_CNTL_BITBLT:
     case CP3_CNTL_BITBLT_MULTI:
     case CP3_CNTL_TRANS_BITBLT:
