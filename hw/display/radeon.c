@@ -496,6 +496,17 @@ static uint32_t radeon_r200_alias(uint32_t addr)
         return 0x1c38;
     }
     /*
+     * RB3D_BLENDCNTL is RB3D_CBLENDCNTL too: ATI's Mac OS X driver blends
+     * with RB3D_CBLENDCNTL and ABLENDCNTL alone, SEPARATE_ALPHA_ENABLE off;
+     * Mesa writes RB3D_BLENDCNTL, then RB3D_CBLENDCNTL.
+     */
+    if (addr == 0x1c20) {
+        return 0x3220;
+    }
+    if (addr == 0x3220) {
+        return 0x1c20;
+    }
+    /*
      * SE_VPORT_XSCALE to _ZOFFSET: Mesa writes them at 0x1d98, TinyGL at
      * 0x2098
      */

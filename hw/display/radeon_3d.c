@@ -2187,6 +2187,30 @@ static bool radeon_top_left(const ATIVertex *a, const ATIVertex *b)
     return (a->y == b->y && b->x > a->x) || b->y < a->y;
 }
 
+/* an edge function, from the lower end (then the left one) of its edge */
+typedef struct ATIEdge {
+    double x, y, dx, dy;
+    int sign;
+} ATIEdge;
+
+static void radeon_edge_setup(ATIEdge *e, const ATIVertex *p,
+                              const ATIVertex *q)
+{
+    bool swap = p->y > q->y || (p->y == q->y && p->x > q->x);
+
+    if (swap) {
+        const ATIVertex *t = p;
+
+        p = q;
+        q = t;
+    }
+    e->x = p->x;
+    e->y = p->y;
+    e->dx = (double)q->x - p->x;
+    e->dy = (double)q->y - p->y;
+    e->sign = swap ? -1 : 1;
+}
+
 static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
                          const ATIVertex *v1, const ATIVertex *v2)
 {
@@ -2200,7 +2224,8 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
     float idet;
     int x0, y0, x1, y1, x, y, i;
     bool tl0, tl1, tl2, cw, front, early_z;
-    float k0, k1, k2, e0, e1, e2;
+    ATIEdge ed[3];
+    double k0, k1, k2;
 
     if (area == 0.0f || !isfinite(area)) {
         return;
@@ -2247,9 +2272,15 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
     tl2 = radeon_top_left(a, b);
 
     early_z = c->z_test && !c->stencil && !(c->pp_cntl & PP_ALPHA_TEST_ENABLE);
-    e0 = cc->y - b->y;
-    e1 = a->y - cc->y;
-    e2 = b->y - a->y;
+    /*
+     * The edge functions, each worked out from the same end of its edge
+     * whichever way the triangle goes along it: two triangles that share
+     * an edge get the same value there with opposite signs, so the fill
+     * rule gives each pixel on it to one of them only.
+     */
+    radeon_edge_setup(&ed[0], b, cc);
+    radeon_edge_setup(&ed[1], cc, a);
+    radeon_edge_setup(&ed[2], a, b);
     for (y = y0; y <= y1; y++) {
         float py = y + off;
         int xs = x0, xe = x1;
@@ -2263,15 +2294,15 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
             !radeon_span(a, b, py, off, &xs, &xe)) {
             continue;
         }
-        /* radeon_edge(), its part that the row decides worked out once */
-        k0 = (cc->x - b->x) * (py - b->y);
-        k1 = (a->x - cc->x) * (py - cc->y);
-        k2 = (b->x - a->x) * (py - a->y);
+        /* the part of each edge function that the row decides */
+        k0 = ed[0].dx * (py - ed[0].y);
+        k1 = ed[1].dx * (py - ed[1].y);
+        k2 = ed[2].dx * (py - ed[2].y);
         for (x = xs; x <= xe; x++) {
             float px = x + off;
-            float w0 = k0 - e0 * (px - b->x);
-            float w1 = k1 - e1 * (px - cc->x);
-            float w2 = k2 - e2 * (px - a->x);
+            double w0 = ed[0].sign * (k0 - ed[0].dy * (px - ed[0].x));
+            double w1 = ed[1].sign * (k1 - ed[1].dy * (px - ed[1].x));
+            double w2 = ed[2].sign * (k2 - ed[2].dy * (px - ed[2].x));
             ATIFrag f;
 
             if (w0 < 0 || w1 < 0 || w2 < 0 ||
