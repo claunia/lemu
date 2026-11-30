@@ -27,22 +27,41 @@
 #endif
 
 #define PCI_VENDOR_ID_ATI 0x1002
-/* Rage128 Pro GL */
-#define PCI_DEVICE_ID_ATI_RAGE128_PF 0x5046
-/* Radeon RV100 (VE) */
+/* Radeon 7000 / VE (RV100), the default */
 #define PCI_DEVICE_ID_ATI_RADEON_QY 0x5159
-/* Radeon 7500 (RV200), emulated as the RV100 */
-#define PCI_DEVICE_ID_ATI_RADEON_QW 0x5157
-/* Radeon ES1000 (RN50), a server RV100 with one CRTC */
+/* Radeon ES1000 (RN50), a server RV100 */
 #define PCI_DEVICE_ID_ATI_RADEON_ES1000 0x515e
-/* Mobility Radeon 9000 (M9), an RV250, on the Sam440ep */
-#define PCI_DEVICE_ID_ATI_RADEON_LF 0x4c66
-/* Radeon 9250, an RV280, the AGP card of the Pegasos II */
-#define PCI_DEVICE_ID_ATI_RADEON_9250 0x5960
 
-#define ATI_RAGE128_LINEAR_APER_SIZE (64 * MiB)
+/* the chips of the R100 and R200 generations */
+typedef enum RadeonFamily {
+    RADEON_R100,        /* Radeon (7200), the first, with TCL */
+    RADEON_RV100,       /* Radeon 7000 / VE, ES1000, Mobility M6: no TCL */
+    RADEON_RS100,       /* IGP 320 */
+    RADEON_RV200,       /* Radeon 7500, Mobility M7 */
+    RADEON_RS200,       /* IGP 330 / 340 / 350, Mobility 7000 IGP */
+    RADEON_R200,        /* Radeon 8500 / 9100, FireGL 8800 */
+    RADEON_RV250,       /* Radeon 9000, Mobility M9 */
+    RADEON_RS300,       /* IGP 9100, Mobility 9000 / 9100 IGP */
+    RADEON_RV280,       /* Radeon 9200 / 9250, Mobility M9+ */
+} RadeonFamily;
+
+#define RADEON_MOBILITY     BIT(0)
+#define RADEON_IGP          BIT(1)
+#define RADEON_SINGLE_CRTC  BIT(2)
+#define RADEON_PM_CAP       BIT(3)  /* a PCI power management capability */
+
+typedef struct RadeonModel {
+    uint16_t dev_id;
+    uint8_t family;
+    uint8_t flags;
+    uint16_t subsys_id;     /* of ATI's own board (vendor ATI); 0: dev_id */
+    const char *alias;      /* the model= name, or NULL */
+    const char *name;
+} RadeonModel;
+
+const RadeonModel *radeon_find_model(uint16_t dev_id);
+
 #define ATI_R100_LINEAR_APER_SIZE (128 * MiB)
-#define ATI_RAGE128_MMIO_SIZE (16 * KiB)
 #define ATI_R100_MMIO_SIZE (64 * KiB)
 #define ATI_HOST_DATA_ACC_BITS 128
 
@@ -194,6 +213,10 @@ struct RadeonState {
     VGACommonState vga;
     char *model;
     uint16_t dev_id;
+    uint16_t subsys_vendor;
+    uint16_t subsys_id;
+    uint8_t revision;
+    const RadeonModel *chip;
     uint8_t mode;
     uint8_t use_pixman;
     bool cursor_guest_mode;
@@ -224,26 +247,10 @@ struct RadeonState {
     uint32_t *mmregs;   /* registers that are only stored */
 };
 
-/* the R200 family: the Mobility M9 and the Radeon 9250 */
+/* the R200 family: R200, RV250, RV280 and the RS300 IGPs */
 static inline bool radeon_is_r200(RadeonState *s)
 {
-    return s->dev_id == PCI_DEVICE_ID_ATI_RADEON_LF ||
-           s->dev_id == PCI_DEVICE_ID_ATI_RADEON_9250;
-}
-
-/*
- * The Radeon 7000 (R100 family) and the R200 family. Only they have the
- * command processor, the 3D engine, the surfaces and byte swap model, the
- * memory controller's address map, the frame timer that always runs and
- * the registers that read back what was written: the AmigaOS and MorphOS
- * drivers they were made for need them. The Rage 128, the ES1000 and the
- * Radeon 7500 (rv200) keep the behaviour they had before, as we do not know
- * that their guests (AIX on the ES1000, HP-UX 11.31 on the Radeon 7500)
- * would work with it.
- */
-static inline bool radeon_is_r100_r200(RadeonState *s)
-{
-    return s->dev_id == PCI_DEVICE_ID_ATI_RADEON_QY || radeon_is_r200(s);
+    return s->chip->family >= RADEON_R200;
 }
 
 const char *ati_reg_name(int num);

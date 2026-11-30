@@ -136,9 +136,6 @@ static void setup_2d_blt_ctx(RadeonState *s, ATI2DCtx *ctx)
                  s->regs.dst_y : s->regs.dst_y + 1 - ctx->dst.height);
     ctx->dst_stride = s->regs.dst_pitch;
     ctx->dst_bits = s->vga.vram_ptr + ctx->dst_offset;
-    if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-        ctx->dst_stride *= ctx->bpp;
-    }
 
     ctx->src.x = (ctx->left_to_right ?
                  s->regs.src_x : s->regs.src_x + 1 - ctx->dst.width);
@@ -147,9 +144,6 @@ static void setup_2d_blt_ctx(RadeonState *s, ATI2DCtx *ctx)
     ctx->src_stride = s->regs.src_pitch;
     ctx->src_bits = s->vga.vram_ptr + radeon_fb_offset(s, s->regs.src_offset);
     ctx->src_mask = NULL;
-    if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
-        ctx->src_stride *= ctx->bpp;
-    }
     DPRINTF("%d %d %d, %d %d %d, (%d,%d) -> (%d,%d) %dx%d %c %c\n",
             s->regs.src_offset, s->regs.dst_offset, s->regs.default_offset,
             ctx->src_stride, ctx->dst_stride, s->regs.default_pitch,
@@ -580,20 +574,15 @@ bool radeon_host_data_flush(RadeonState *s)
     unsigned bypp, pix_count, row, col, idx;
     uint8_t pix_buf[ATI_HOST_DATA_ACC_BITS * sizeof(uint32_t)];
     uint8_t fg_mask[ATI_HOST_DATA_ACC_BITS];
-    /*
-     * On the R100 and R200: the source of the blit that started this, not
-     * of later ones, and HOST_BYTEALIGN too
-     */
-    bool r1r2 = radeon_is_r100_r200(s);
-    uint32_t src_source = r1r2 ? s->host_data.src_source :
-                          s->regs.dp_mix & DP_SRC_SOURCE;
+    /* the source of the blit that started this, not of later ones */
+    uint32_t src_source = s->host_data.src_source;
     uint32_t src_datatype = s->regs.dp_datatype & DP_SRC_DATATYPE;
 
     if (!s->host_data.active) {
         return false;
     }
     if (src_source != DP_SRC_HOST &&
-        !(r1r2 && src_source == DP_SRC_HOST_BYTEALIGN)) {
+        src_source != DP_SRC_HOST_BYTEALIGN) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "host_data_blt: unsupported src_source %x\n", src_source);
         return false;
@@ -659,7 +648,7 @@ bool radeon_host_data_flush(RadeonState *s)
             bswap32s(&bg);
         }
         /*
-         * On the R100 and R200 the pixels stop at the end of the blit, and
+         * The pixels stop at the end of the blit, and
          * with HOST_BYTEALIGN every scanline starts on a byte: the bits
          * left in the byte that ends a scanline are padding.
          */
@@ -667,24 +656,19 @@ bool radeon_host_data_flush(RadeonState *s)
         unsigned c = s->host_data.col, r = s->host_data.row;
 
         idx = 0;
-        if (r1r2) {
-            pix_count = 0;
-        }
+        pix_count = 0;
         for (int word = 0; word < 4; word++) {
             for (int byte = 0; byte < 4; byte++) {
                 uint8_t byte_val = s->host_data.acc[word] >> (byte * 8);
                 for (int i = 0; i < 8; i++) {
                     bool is_fg = byte_val & BIT(byte_pix_order ? i : 7 - i);
 
-                    if (r1r2 && r >= ctx.dst.height) {
+                    if (r >= ctx.dst.height) {
                         break;
                     }
                     stn_he_p(&pix_buf[idx], bypp, is_fg ? fg : bg);
                     fg_mask[idx / bypp] = is_fg;
                     idx += bypp;
-                    if (!r1r2) {
-                        continue;
-                    }
                     pix_count++;
                     if (++c >= ctx.dst.width) {
                         c = 0;

@@ -1,5 +1,5 @@
 /*
- * QTest testcase for the radeon device (rv100, rv250, rv280)
+ * QTest testcase for the radeon device (the R100 and R200 generations)
  *
  * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
@@ -9,6 +9,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "libqos/pci.h"
+#include "hw/pci/pci_regs.h"
 #include "pci-boot.h"
 
 #define CLOCK_CNTL_INDEX    0x0008
@@ -147,9 +148,73 @@ static void test_vblank(void)
     }
 }
 
+/* every chip of the R100 and R200 generations, with its PCI identity */
+static const struct {
+    const char *model;
+    uint16_t dev_id;
+    uint16_t subsys;    /* of ATI's board, 0: none */
+} ids[] = {
+    { "5144", 0x5144, 0x008a }, { "5145", 0x5145 }, { "5146", 0x5146 },
+    { "5147", 0x5147 }, { "rv100", 0x5159, 0x013a }, { "515a", 0x515a },
+    { "es1000", 0x515e, 0x515e }, { "5969", 0x5969 }, { "m6", 0x4c59 },
+    { "4c5a", 0x4c5a }, { "rs100", 0x4136 }, { "4336", 0x4336 },
+    { "rv200", 0x5157, 0x013a }, { "5158", 0x5158 }, { "m7", 0x4c57 },
+    { "4c58", 0x4c58 }, { "rs200", 0x4137 }, { "4237", 0x4237 },
+    { "4337", 0x4337 }, { "4437", 0x4437 }, { "r200", 0x514c },
+    { "514d", 0x514d }, { "5148", 0x5148 }, { "4242", 0x4242 },
+    { "516c", 0x516c }, { "rv250d", 0x4966 }, { "4967", 0x4967 },
+    { "4c64", 0x4c64 }, { "rv250", 0x4c66 }, { "4c67", 0x4c67 },
+    { "rs300", 0x5834 }, { "5835", 0x5835 }, { "7834", 0x7834 },
+    { "7835", 0x7835 }, { "rv280", 0x5960 }, { "rv280b", 0x5961 },
+    { "5962", 0x5962 }, { "0x5963", 0x5963 }, { "5964", 0x5964 },
+    { "5965", 0x5965 }, { "5c61", 0x5c61 }, { "m9plus", 0x5c63 },
+};
+
+static void test_ids(void)
+{
+    Ctx t;
+
+    for (int i = 0; i < ARRAY_SIZE(ids); i++) {
+        start(&t, ids[i].model);
+        g_assert_cmphex(qpci_config_readw(t.dev, PCI_VENDOR_ID), ==, 0x1002);
+        g_assert_cmphex(qpci_config_readw(t.dev, PCI_DEVICE_ID), ==,
+                        ids[i].dev_id);
+        g_assert_cmphex(qpci_config_readw(t.dev, PCI_CLASS_DEVICE), ==,
+                        0x0300);
+        if (ids[i].subsys) {
+            g_assert_cmphex(qpci_config_readw(t.dev,
+                                              PCI_SUBSYSTEM_VENDOR_ID), ==,
+                            0x1002);
+            g_assert_cmphex(qpci_config_readw(t.dev, PCI_SUBSYSTEM_ID), ==,
+                            ids[i].subsys);
+        }
+        stop(&t);
+    }
+}
+
+/* the machine can give the board's own subsystem and revision */
+static void test_subsys(void)
+{
+    Ctx t;
+
+    t.qs = pci_boot("-vga none -device radeon,model=rv200,x-subsys-vendor="
+                    "0x103c,x-subsys-id=0x1292,x-revision=2,addr=04.0");
+    t.qts = t.qs->qts;
+    t.bus = t.qs->pcibus;
+    t.dev = qpci_device_find(t.bus, QPCI_DEVFN(4, 0));
+    g_assert(t.dev);
+    g_assert_cmphex(qpci_config_readw(t.dev, PCI_SUBSYSTEM_VENDOR_ID), ==,
+                    0x103c);
+    g_assert_cmphex(qpci_config_readw(t.dev, PCI_SUBSYSTEM_ID), ==, 0x1292);
+    g_assert_cmphex(qpci_config_readb(t.dev, PCI_REVISION_ID), ==, 2);
+    stop(&t);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/radeon/ids", test_ids);
+    qtest_add_func("/radeon/subsys", test_subsys);
     qtest_add_func("/radeon/readback", test_readback);
     qtest_add_func("/radeon/pll", test_pll);
     qtest_add_func("/radeon/sw-int", test_sw_int);

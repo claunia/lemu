@@ -70,11 +70,6 @@
 #define AIC_GART_EN             BIT(0)
 #define ATI_GPU_PAGE            4096
 
-static bool radeon_cp_is_radeon(RadeonState *s)
-{
-    return radeon_is_r100_r200(s);
-}
-
 /* GPU address space */
 
 static bool radeon_range(uint32_t loc, uint32_t addr, uint32_t *start)
@@ -121,8 +116,7 @@ uint32_t radeon_fb_offset(RadeonState *s, uint32_t gpu_addr)
 {
     uint32_t start;
 
-    if (radeon_cp_is_radeon(s) &&
-        radeon_range(radeon_mc_fb_location(s), gpu_addr, &start)) {
+    if (radeon_range(radeon_mc_fb_location(s), gpu_addr, &start)) {
         return radeon_vram_wrap(s, gpu_addr - start);
     }
     return gpu_addr;
@@ -572,9 +566,6 @@ static void radeon_cp_scratch(RadeonState *s, int i, uint32_t val)
 bool radeon_cp_mm_read(RadeonState *s, hwaddr addr, unsigned size,
                     uint32_t *val)
 {
-    if (!radeon_cp_is_radeon(s)) {
-        return false;
-    }
     switch (addr) {
     case RADEON_MC_FB_LOCATION:
         *val = radeon_mc_fb_location(s);
@@ -675,9 +666,6 @@ bool radeon_cp_mm_read(RadeonState *s, hwaddr addr, unsigned size,
 bool radeon_cp_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
                      unsigned size)
 {
-    if (!radeon_cp_is_radeon(s)) {
-        return false;
-    }
     if ((addr >= RADEON_CP_CSQ_APER_PRIMARY &&
          addr < RADEON_CP_CSQ_APER_PRIMARY + 0x200) ||
         (addr >= RADEON_CP_CSQ_APER_INDIRECT &&
