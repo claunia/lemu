@@ -1511,6 +1511,9 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case RBBM_STATUS:
     case GUI_STAT:
         val = 64; /* free CMDFIFO entries */
+        if (radeon_cp_busy(s)) {
+            val |= BIT(31); /* GUI_ACTIVE: the CP has work left */
+        }
         break;
     case RBBM_GUICNTL:
         val = s->regs.rbbm_guicntl;
