@@ -17,6 +17,7 @@
 #include "hw/display/i2c-ddc.h"
 #include "vga_int.h"
 #include "qom/object.h"
+#include "hw/display/radeon.h"
 
 /*#define DEBUG_ATI*/
 
@@ -26,7 +27,9 @@
 #define DPRINTF(fmt, ...) do {} while (0)
 #endif
 
+#ifndef PCI_VENDOR_ID_ATI
 #define PCI_VENDOR_ID_ATI 0x1002
+#endif
 /* Radeon 7000 / VE (RV100), the default */
 #define PCI_DEVICE_ID_ATI_RADEON_QY 0x5159
 /* Radeon ES1000 (RN50), a server RV100 */
@@ -65,7 +68,6 @@ const RadeonModel *radeon_find_model(uint16_t dev_id);
 #define ATI_R100_MMIO_SIZE (64 * KiB)
 #define ATI_HOST_DATA_ACC_BITS 128
 
-#define TYPE_RADEON "radeon"
 OBJECT_DECLARE_SIMPLE_TYPE(RadeonState, RADEON)
 
 typedef struct RadeonRegs {
@@ -221,6 +223,7 @@ struct RadeonState {
     uint8_t use_pixman;
     bool cursor_guest_mode;
     bool agp;
+    bool default_rom;
     uint16_t cursor_size;
     uint32_t cursor_offset;
     uint32_t cursor_hv_offs;

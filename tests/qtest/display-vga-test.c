@@ -2,6 +2,7 @@
  * QTest testcase for vga cards
  *
  * Copyright (c) 2014 Red Hat, Inc
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
  * See the COPYING file in the top-level directory.
@@ -13,6 +14,48 @@
 #include "libqtest.h"
 #include "hw/ia64/ia64_vpc_abi.h"
 #include "qobject/qdict.h"
+
+/*
+ * ati-vga is the Rage 128; the Radeons (rv100, rv200, es1000) are the radeon
+ * device. The ATI tests below name a model on an "-vga ati" command line:
+ * any model but rage128p goes to radeon, with its -global options.
+ */
+static char *ati_args(const char *args)
+{
+    g_auto(GStrv) vga = NULL;
+    g_auto(GStrv) globals = NULL;
+    g_autofree char *tmp = NULL;
+
+    if (!strstr(args, "-vga ati") || !strstr(args, "ati-vga.model=") ||
+        strstr(args, "ati-vga.model=rage128p")) {
+        return g_strdup(args);
+    }
+    vga = g_strsplit(args, "-vga ati", -1);
+    tmp = g_strjoinv("-vga radeon", vga);
+    globals = g_strsplit(tmp, "ati-vga.", -1);
+    return g_strjoinv("radeon.", globals);
+}
+
+static QTestState *ati_qtest_init(const char *args)
+{
+    g_autofree char *fixed = ati_args(args);
+
+    return qtest_init(fixed);
+}
+
+static QTestState * G_GNUC_PRINTF(1, 2) ati_qtest_initf(const char *fmt, ...)
+{
+    g_autofree char *args = NULL;
+    va_list ap;
+
+    va_start(ap, fmt);
+    args = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    return ati_qtest_init(args);
+}
+
+#define qtest_init ati_qtest_init
+#define qtest_initf ati_qtest_initf
 
 #define VBE_DISPI_IOPORT_INDEX 0x1ce
 #define VBE_DISPI_IOPORT_DATA  0x1cf
