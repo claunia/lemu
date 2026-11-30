@@ -497,6 +497,14 @@ static inline QEMU_ALWAYS_INLINE void radeon_texel_decode(const ATITexture *t,
             a = ((v >> 12) & 0xf) * 17;
         }
         break;
+    case 22: /* ABGR8888, the R200's: R in the low byte */
+        r = v & 0xff;
+        g = (v >> 8) & 0xff;
+        b = (v >> 16) & 0xff;
+        if (t->alpha_in_map) {
+            a = (v >> 24) & 0xff;
+        }
+        break;
     case 7: /* RGBA8888 */
         r = (v >> 24) & 0xff;
         g = (v >> 16) & 0xff;
@@ -945,6 +953,7 @@ static int radeon_tex_bypp(int fmt)
         return 1;
     case 6:
     case 7:
+    case 20 ... 23: /* R200: LDVDU8888, GR1616, ABGR8888, BGR111110 */
         return 4;
     default:
         return 2;

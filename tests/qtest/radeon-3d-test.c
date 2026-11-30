@@ -543,6 +543,9 @@ static void test_indx_buffer(void)
 #define R200_TCL_LIGHT_MODEL_CTL_0  0x2268
 #define R200_TCL_LIGHT_MODEL_CTL_1  0x226c
 #define R200_TCL_PER_LIGHT_CTL_0    0x2270
+#define R200_PP_TXFILTER_0          0x2c00
+#define R200_PP_TXFORMAT_0          0x2c04
+#define R200_PP_TXOFFSET_0          0x2d00
 #define R200_PP_TXCBLEND_0          0x2f00
 #define R200_PP_TXCBLEND2_0         0x2f04
 #define R200_PP_TXABLEND_0          0x2f08
@@ -631,6 +634,40 @@ static void tcl_tri(Ctx *t, const float pos[3][4], const float *attr, int n)
     pkt3(t, 0x2f, d, 4);                         /* 3D_LOAD_VBPNTR */
     d[0] = PRIM_TRIS | (2 << 4) | (1 << 6) | 3 << 16;
     pkt3(t, 0x34, d, 1);                         /* 3D_DRAW_VBUF_2 */
+}
+
+/*
+ * The R200's ABGR8888 texture format (22), which Mesa's r200 driver gives
+ * to GL_RGBA textures: four bytes a texel, red in the low one.
+ */
+static void test_r200_abgr(const void *model)
+{
+    uint32_t d[1 + 3 * 5] = {
+        PRIM_RECTS | WALK_DATA | 3 << 16,
+        f2u(0), f2u(0), f2u(0.5f), f2u(0), f2u(0),
+        f2u(8), f2u(0), f2u(0.5f), f2u(1), f2u(0),
+        f2u(8), f2u(8), f2u(0.5f), f2u(1), f2u(1),
+    };
+    Ctx t;
+
+    start_model(&t, model);
+    qpci_io_writel(t.dev, t.fb, TEX, 0xff0000ff);   /* A B G R: red */
+    qpci_io_writel(t.dev, t.fb, CB + (4 * W + 4) * 4, 0);
+    reg(&t, RB3D_CNTL, RB_COLOR_ARGB8888);
+    reg(&t, R200_SE_VAP_CNTL, 0);                /* no TCL */
+    reg(&t, R200_SE_VTX_FMT_0, R200_VTX_Z0);
+    reg(&t, R200_SE_VTX_FMT_1, 2);               /* s, t for texture 0 */
+    reg(&t, R200_PP_TXFILTER_0, 0);
+    reg(&t, R200_PP_TXFORMAT_0, 22 | 0x40);      /* ABGR8888, 1 x 1 */
+    reg(&t, R200_PP_TXOFFSET_0, TEX);
+    reg(&t, PP_CNTL, 1 << 4 | 1 << 12);
+    reg(&t, R200_PP_TXCBLEND_0, 10 << 10);       /* 0 * 0 + R0 */
+    reg(&t, R200_PP_TXCBLEND2_0, 1 << 16);       /* to R0 */
+    reg(&t, R200_PP_TXABLEND_0, 10 << 10);
+    reg(&t, R200_PP_TXABLEND2_0, 1 << 16);
+    pkt3(&t, 0x35, d, ARRAY_SIZE(d));            /* 3D_DRAW_IMMD_2 */
+    g_assert_cmphex(pixel(&t, 4, 4), ==, RED);
+    stop(&t);
 }
 
 /* clip space to the viewport, and the perspective divide by w */
@@ -893,5 +930,6 @@ int main(int argc, char **argv)
     qtest_add_data_func("/radeon-3d/rv280/tcl-transform", "rv280",
                         test_tcl_transform);
     qtest_add_data_func("/radeon-3d/rv280/tcl-light", "rv280", test_tcl_light);
+    qtest_add_data_func("/radeon-3d/rv250/abgr8888", "rv250", test_r200_abgr);
     return g_test_run();
 }
