@@ -3237,6 +3237,12 @@ static void radeon_3d_draw_buffer(RadeonState *s, const uint32_t *d, uint32_t n)
 #define R200_SE_TCL_UCP_VERT_BLEND_CTL  0x22c0
 #define R200_SE_VPORT_XSCALE            0x1d98
 
+/* UCP_VERT_BLEND_CTL */
+#define R200_TCL_FOG_MASK               (3 << 8)
+#define R200_TCL_FOG_EXP                (1 << 8)
+#define R200_TCL_FOG_EXP2               (2 << 8)
+#define R200_RNG_BASED_FOG              BIT(10)
+
 /* LIGHT_MODEL_CTL_0 */
 #define R200_LIGHTING_ENABLE            BIT(0)
 #define R200_LOCAL_VIEWER               BIT(2)
@@ -3261,6 +3267,7 @@ static void radeon_3d_draw_buffer(RadeonState *s, const uint32_t *d, uint32_t n)
 #define R200_VS_LIGHT_HWVSPOT           0x48
 #define R200_VS_LIGHT_ATTENUATION       0x50
 #define R200_VS_GLOBAL_AMBIENT          0x5c
+#define R200_VS_FOG_PARAM               0x5d    /* y: C, z: D */
 #define R200_VS_MATRIX(n)               (0x80 + (n) * 4)
 #define R200_VS_MAT_EMISS(m)            (0xb0 + (m) * 4)
 /* the scalar memory */
@@ -3658,6 +3665,46 @@ static void r200_tcl_light(RadeonState *s, const R200TclIn *in,
     radeon_tcl_light(s, &L, eye, nrm, col, spec);
 }
 
+/*
+ * The fog factor, which the TCL puts in the specular alpha (PP_FOG_COLOR
+ * then fogs with it): from the eye distance d and the C and D of
+ * VS_FOG_PARAM, C + D * d for linear fog, e to the D * d for exponential
+ * fog and to the D * d * d for its square, as Mesa's r200 driver and ATI's
+ * Mac OS X driver set them. The distance is the eye z, or with
+ * RNG_BASED_FOG the length of the eye position.
+ */
+static float r200_tcl_fog(RadeonState *s, const R200TclIn *in)
+{
+    uint32_t ctl = r3d(s, R200_SE_TCL_UCP_VERT_BLEND_CTL);
+    const float *p = s->tcl.vec[R200_VS_FOG_PARAM];
+    float eye[4], d, f;
+
+    if (!(ctl & R200_TCL_FOG_MASK)) {
+        return 1.0f;
+    }
+    r200_tcl_mul(s, r3d(s, R200_SE_TCL_MATRIX_SEL(0)) & 0xff, in->pos, eye);
+    if (eye[3] != 0.0f && eye[3] != 1.0f) {
+        eye[0] /= eye[3];
+        eye[1] /= eye[3];
+        eye[2] /= eye[3];
+    }
+    d = ctl & R200_RNG_BASED_FOG ?
+        sqrtf(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]) :
+        fabsf(eye[2]);
+    switch (ctl & R200_TCL_FOG_MASK) {
+    case R200_TCL_FOG_EXP:
+        f = expf(p[1] + p[2] * d);
+        break;
+    case R200_TCL_FOG_EXP2:
+        f = expf(p[1] + p[2] * d * d);
+        break;
+    default:
+        f = p[1] + p[2] * d;
+        break;
+    }
+    return clampf(f);
+}
+
 /* a vertex through the TCL: clip space position in x, y, z and rhw */
 static void r200_tcl_vertex(RadeonState *s, const R200TclIn *in, ATIVertex *v)
 {
@@ -3693,7 +3740,7 @@ static void r200_tcl_vertex(RadeonState *s, const R200TclIn *in, ATIVertex *v)
         memcpy(v->c, in->col[0], sizeof(v->c));
         memcpy(v->spec, in->col[1], 3 * sizeof(float));
     }
-    v->spec[3] = 1.0f;
+    v->spec[3] = r200_tcl_fog(s, in);
     for (n = 0; n < ATI_3D_UNITS; n++) {
         float tc[4];
 
