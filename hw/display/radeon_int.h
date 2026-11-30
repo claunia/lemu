@@ -153,8 +153,19 @@ typedef struct RadeonCPParser {
     uint32_t left;      /* dwords of the current packet still to come */
     uint32_t pos;
     uint32_t reg;
+    bool ready;         /* a whole type 3 packet waits to be run */
     uint32_t *buf;      /* body of a type 3 packet */
 } RadeonCPParser;
+
+/* an indirect buffer being run */
+typedef struct RadeonCPStream {
+    uint32_t base;
+    uint32_t pos;       /* dwords read */
+    uint32_t size;
+    RadeonCPParser p;
+} RadeonCPStream;
+
+#define RADEON_CP_IB_DEPTH 4
 
 typedef struct RadeonCPState {
     uint32_t mc_fb_location;
@@ -182,11 +193,25 @@ typedef struct RadeonCPState {
     uint32_t me_ram_raddr;
     uint32_t me_ram[512];
     uint32_t soft_reset;
-    int depth;
+    bool rptr_addr_set; /* the driver gave CP_RB_RPTR_ADDR */
     bool in_reg;        /* a packet is writing a register */
     bool running;
-    RadeonCPParser ring;
-    RadeonCPParser ib;
+    RadeonCPParser ring;    /* the ring, and the primary PIO aperture */
+    RadeonCPParser ib;      /* the indirect PIO aperture */
+    /* ring dwords fetched (CP_RB_RPTR is past them) but not yet run */
+    uint32_t *fifo;
+    uint32_t fifo_rd;
+    uint32_t fifo_count;
+    /* the indirect buffers being run, the innermost last */
+    RadeonCPStream ibs[RADEON_CP_IB_DEPTH];
+    int ib_depth;
+    /* work left in this slice; the rest runs later from resume */
+    int64_t work;
+    uint32_t slice_packets;
+    QEMUTimer *resume;
+    /* the colour table of LOAD_PALETTE, for indexed HOSTDATA_BLT */
+    uint32_t palette[256];
+    uint32_t palette_format;    /* 0 none, 1 16 entries, 2 256 entries */
 } RadeonCPState;
 
 /* the vertex arrays of 3D_LOAD_VBPNTR */
@@ -296,6 +321,7 @@ bool radeon_cp_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
 void radeon_cp_reset(RadeonState *s);
 void radeon_cp_init(RadeonState *s);
 void radeon_cp_exit(RadeonState *s);
+bool radeon_cp_busy(RadeonState *s);
 
 void radeon_2d_blt(RadeonState *s);
 void radeon_2d_line(RadeonState *s, uint32_t end);
