@@ -560,6 +560,19 @@ static void radeon_tex_axis(float coord, int size, int mode, bool d3d,
 }
 
 /*
+ * Whether the engine lays out tiled colour buffers and textures as the
+ * hardware does. Not yet: the CRTC shows the screen and the 2D engine and
+ * the CPU apertures draw in it as if it were linear whatever
+ * CRTC_OFFSET_CNTL, DST_TILE and the surfaces say, and MorphOS tiles its
+ * screen (CRTC_TILE_EN with COLOR_TILE_ENABLE in RB3D_COLORPITCH), so the
+ * 3D engine has to keep them linear as well until those untile.
+ */
+static bool radeon_3d_tiling(RadeonState *s)
+{
+    return false;
+}
+
+/*
  * Where pixel x, y is, with pitch bytes from a row to the next: in rows,
  * or tiled as tile says (bits 2 to 4 of TXOFFSET: 1 macro tiled, 2 or 4
  * micro tiled; colour buffers use 1 and 2). Micro tiles are 32 bytes (4x2
@@ -920,7 +933,7 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     t->block = t->fmt == 12 ? 8 : t->fmt == 14 || t->fmt == 15 ? 16 : 0;
     t->route = c->r200 ? MIN((fmt >> 24) & 7, ATI_3D_UNITS - 1) : n;
     t->swap = offset & 3;
-    t->tile = t->block ? 0 : (offset >> 2) & 7;
+    t->tile = t->block || !radeon_3d_tiling(s) ? 0 : (offset >> 2) & 7;
     /* the rows of the last tiles, which the texture takes all of */
     t->tile_rows = t->tile & 1 ? 16 : t->tile ? 4 : 1;
     if (fmt & TXF_NON_POWER2) {
@@ -2595,7 +2608,8 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     }
     c->xm = c->cb_sys ? 0 : radeon_vram_xm(s, c->cb_offset);
     c->cb_pitch = pitch & 0x1ff8;
-    c->cb_tile = ((pitch >> 16) & 1) | (((pitch >> 17) & 1) << 1);
+    c->cb_tile = !radeon_3d_tiling(s) ? 0 :
+                 ((pitch >> 16) & 1) | (((pitch >> 17) & 1) << 1);
     if (!c->cb_pitch) {
         return false;
     }
@@ -3959,6 +3973,8 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
         } else if (n > 2 && !radeon_is_r200(s)) {
             radeon_draw_aos(s, d[0], d[1], d + 2, n - 2);
         }
+        break;
+    case 0x32: /* 3D_CLEAR_ZMASK: no HyperZ here, so nothing to clear */
         break;
     case 0x33: /* 3D_INDX_BUFFER: the port, address and dwords of indices */
         if (n >= 3) {
