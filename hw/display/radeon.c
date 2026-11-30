@@ -1877,7 +1877,8 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
          * On the R100 and R200, registers we do not model read back what
          * was written; on the others they read 0.
          */
-        if (!radeon_cp_mm_read(s, addr, size, &val) &&
+        if (!radeon_3d_mm_read(s, addr, size, &val) &&
+            !radeon_cp_mm_read(s, addr, size, &val) &&
             addr < memory_region_size(&s->mm)) {
             val = radeon_reg_read_offs(s->mmregs[addr / 4], addr & 3, size);
         }
@@ -2652,7 +2653,8 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
         /* fall through */
     default:
         /* registers that are not modelled keep what is written */
-        if (!radeon_cp_mm_write(s, addr, data, size) &&
+        if (!radeon_3d_mm_write(s, addr, data, size) &&
+            !radeon_cp_mm_write(s, addr, data, size) &&
             addr < memory_region_size(&s->mm)) {
             uint32_t alias;
 
