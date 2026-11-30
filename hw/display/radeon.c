@@ -2994,7 +2994,10 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     }
     memory_region_init(&s->linear_aper, OBJECT(dev), "radeon-linear-aperture0",
                        s->linear_aper_sz);
-    memory_region_add_subregion(&s->linear_aper, 0, &vga->vram);
+    /* the video memory as the CPU sees it, with the tiled surfaces on it */
+    memory_region_init(&s->vram_view, OBJECT(dev), "radeon-vram-view",
+                       vga->vram_size);
+    memory_region_add_subregion(&s->vram_view, 0, &vga->vram);
     for (int n = 0; n < ATI_SURFACES; n++) {
         RadeonSurfAper *a = &s->surf_aper[n];
 
@@ -3002,7 +3005,23 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
         memory_region_init_io(&a->mr, OBJECT(dev), &radeon_surf_aper_ops, a,
                               "radeon-tiled-surface", vga->vram_size);
         memory_region_set_enabled(&a->mr, false);
-        memory_region_add_subregion_overlap(&s->linear_aper, 0, &a->mr, 1);
+        memory_region_add_subregion_overlap(&s->vram_view, 0, &a->mr, 1);
+    }
+    memory_region_init_alias(&s->aper0, OBJECT(dev), "radeon-aperture0",
+                             &s->vram_view, 0,
+                             MIN(vga->vram_size, s->linear_aper_sz));
+    memory_region_add_subregion(&s->linear_aper, 0, &s->aper0);
+    /*
+     * Aperture 1, the second half of the linear aperture, shows the video
+     * memory again when it fits there. The Open Firmware FCode of Apple's
+     * ATI cards and Mac OS X put the frame buffer there. The swap of both
+     * is the one radeon_nonsurf_xm() picks.
+     */
+    if (vga->vram_size <= s->linear_aper_sz / 2) {
+        memory_region_init_alias(&s->aper1, OBJECT(dev), "radeon-aperture1",
+                                 &s->vram_view, 0, vga->vram_size);
+        memory_region_add_subregion(&s->linear_aper, s->linear_aper_sz / 2,
+                                    &s->aper1);
     }
 
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->linear_aper);

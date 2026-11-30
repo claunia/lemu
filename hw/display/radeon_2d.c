@@ -1321,6 +1321,11 @@ void radeon_2d_reset(RadeonState *s)
     memset(&r->dst_offset, 0,
            offsetof(RadeonRegs, rbbm_guicntl) -
            offsetof(RadeonRegs, dst_offset));
+    /*
+     * The engine starts left to right and top to bottom: ATI's Mac OS X
+     * driver never writes DP_CNTL and blits with that.
+     */
+    r->dp_cntl = DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
 }
 
 /* the state of the 2D engine, a subsection of the device's */
