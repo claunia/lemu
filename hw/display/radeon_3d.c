@@ -264,6 +264,7 @@ typedef struct ATITexture {
     int swap;
     int tile;                   /* TXOFFSET: 1 macro tiled, 2 or 4 micro */
     int tile_rows;
+    uint32_t tbase;             /* where it is, for the bank of its tiles */
     int block;                  /* bytes of a 4x4 block, S3TC */
     bool d3d_border;
     bool yuv_to_rgb;
@@ -316,6 +317,9 @@ typedef struct ATI3DCtx {
     bool r200;
     int units;
     ATITexture tex[ATI_3D_UNITS];
+    /* the R100 texture combiners, read once a draw */
+    uint32_t cblend[R100_UNITS], ablend[R100_UNITS];
+    float tfactor[R100_UNITS][4];
     uint32_t dirty_lo, dirty_hi;
     uint32_t zdirty_lo, zdirty_hi;  /* of the depth buffer */
     /*
@@ -357,32 +361,60 @@ static inline float clampf(float v)
     return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 }
 
+/* n / 255.0f for a byte n, looked up: the same value, faster */
+static float u8_to_float[256];
+
+static void __attribute__((constructor)) radeon_3d_init_tables(void)
+{
+    int i;
+
+    for (i = 0; i < 256; i++) {
+        u8_to_float[i] = i / 255.0f;
+    }
+}
+
 static void argb_to_float(uint32_t v, float out[4])
 {
-    out[0] = ((v >> 16) & 0xff) / 255.0f;
-    out[1] = ((v >> 8) & 0xff) / 255.0f;
-    out[2] = (v & 0xff) / 255.0f;
-    out[3] = (v >> 24) / 255.0f;
+    out[0] = u8_to_float[(v >> 16) & 0xff];
+    out[1] = u8_to_float[(v >> 8) & 0xff];
+    out[2] = u8_to_float[v & 0xff];
+    out[3] = u8_to_float[v >> 24];
 }
 
 /* Video memory */
 
 /* loads bypp bytes little endian at base + off, as the engine sees them */
-static uint32_t radeon_ld(const uint8_t *base, uint32_t off, int bypp, int xm)
+static inline uint32_t radeon_ld(const uint8_t *base, uint32_t off, int bypp,
+                                 int xm)
 {
     uint32_t v = 0;
     int i;
 
+    if (!xm) {
+        switch (bypp) {
+        case 4:
+            return ldl_le_p(base + off);
+        case 2:
+            return lduw_le_p(base + off);
+        case 1:
+            return base[off];
+        }
+    }
     for (i = 0; i < bypp; i++) {
         v |= (uint32_t)base[(off + i) ^ xm] << (i * 8);
     }
     return v;
 }
 
-static void radeon_st(uint8_t *base, uint32_t off, int bypp, int xm, uint32_t v)
+static inline void radeon_st(uint8_t *base, uint32_t off, int bypp, int xm,
+                             uint32_t v)
 {
     int i;
 
+    if (!xm && bypp == 4) {
+        stl_le_p(base + off, v);
+        return;
+    }
     for (i = 0; i < bypp; i++) {
         base[(off + i) ^ xm] = v >> (i * 8);
     }
@@ -390,7 +422,7 @@ static void radeon_st(uint8_t *base, uint32_t off, int bypp, int xm, uint32_t v)
 
 /* Pixels and texels */
 
-static uint32_t radeon_swap(uint32_t v, int bypp, int swap)
+static inline uint32_t radeon_swap(uint32_t v, int bypp, int swap)
 {
     switch (swap) {
     case 1:
@@ -405,7 +437,8 @@ static uint32_t radeon_swap(uint32_t v, int bypp, int swap)
     }
 }
 
-static void radeon_texel_decode(const ATITexture *t, uint32_t v, float out[4])
+static inline void radeon_texel_decode(const ATITexture *t, uint32_t v,
+                                       float out[4])
 {
     int a = 255, r, g, b;
 
@@ -467,10 +500,10 @@ static void radeon_texel_decode(const ATITexture *t, uint32_t v, float out[4])
         }
         break;
     }
-    out[0] = r / 255.0f;
-    out[1] = g / 255.0f;
-    out[2] = b / 255.0f;
-    out[3] = a / 255.0f;
+    out[0] = u8_to_float[r];
+    out[1] = u8_to_float[g];
+    out[2] = u8_to_float[b];
+    out[3] = u8_to_float[a];
 }
 
 /*
@@ -489,7 +522,7 @@ typedef struct RadeonTexAxis {
     float frac;
 } RadeonTexAxis;
 
-static void radeon_tex_axis(float coord, int size, int mode, bool d3d,
+static inline void radeon_tex_axis(float coord, int size, int mode, bool d3d,
                             bool linear, RadeonTexAxis *ax)
 {
     bool use_border = false;
@@ -575,37 +608,40 @@ static bool radeon_3d_tiling(RadeonState *s)
  * or tiled as tile says (bits 2 to 4 of TXOFFSET: 1 macro tiled, 2 or 4
  * micro tiled; colour buffers use 1 and 2). Micro tiles are 32 bytes (4x2
  * pixels of 4 bytes, 8x2 or 4x4 of 2 bytes, 8x4 of 1 byte); macro tiles
- * are 2 KB, laid out as Mesa's radeon_span.c has them, for 4 byte pixels;
- * base, the buffer's offset, gives the bank of the first tile (textures
- * pass 0: exact for textures that start on an even 2 KB tile).
+ * are 2 KB, laid out as Mesa's radeon_span.c has them, in bytes, so for
+ * every pixel size as radeon_tile_offset() lays them out for the 2D engine
+ * (ATI's Windows 98 OpenGL driver uploads 16 bit textures tiled with it);
+ * base, the buffer's offset, gives the bank of the first tile.
  */
-static uint32_t radeon_3d_tile_offset(uint32_t base, int tile,
+static inline uint32_t radeon_3d_tile_offset(uint32_t base, int tile,
                                       uint32_t pitch, int x, int y, int bypp)
 {
     int micro = (tile >> 1) & 3;
     uint32_t o;
-    int tw, th;
+    int tw, th;     /* log2 of the size of a micro tile */
 
-    if ((tile & 1) && bypp == 4 && pitch >= 128) {
+    if ((tile & 1) && pitch >= (micro ? 128 : 256)) {
+        uint32_t xb = x * bypp;
+
         if (micro) {
-            o = ((y >> 4) * (pitch >> 7) + (x >> 5)) << 11;
-            o += (((y >> 3) ^ (x >> 5)) & 1) << 10;
-            o += (((y >> 4) ^ (x >> 4)) & 1) << 9;
-            o += (((y >> 2) ^ (x >> 4)) & 1) << 8;
-            o += (((y >> 3) ^ (x >> 3)) & 1) << 7;
+            o = ((y >> 4) * (pitch >> 7) + (xb >> 7)) << 11;
+            o += (((y >> 3) ^ (xb >> 7)) & 1) << 10;
+            o += (((y >> 4) ^ (xb >> 6)) & 1) << 9;
+            o += (((y >> 2) ^ (xb >> 6)) & 1) << 8;
+            o += (((y >> 3) ^ (xb >> 5)) & 1) << 7;
             o += ((y >> 1) & 1) << 6;
-            o += ((x >> 2) & 1) << 5;
+            o += ((xb >> 4) & 1) << 5;
             o += (y & 1) << 4;
-            o += (x & 3) << 2;
+            o += xb & 15;
         } else {
             /* the bank of the first tile, as radeon_tile_offset() has it */
-            o = ((y >> 3) * (pitch >> 8) + (x >> 6)) << 11;
-            o += (((y >> 2) ^ (x >> 6) ^ (base >> 11)) & 1) << 10;
-            o += (((y >> 3) ^ (x >> 5)) & 1) << 9;
-            o += (((y >> 1) ^ (x >> 5)) & 1) << 8;
-            o += (((y >> 2) ^ (x >> 4)) & 1) << 7;
+            o = ((y >> 3) * (pitch >> 8) + (xb >> 8)) << 11;
+            o += (((y >> 2) ^ (xb >> 8) ^ (base >> 11)) & 1) << 10;
+            o += (((y >> 3) ^ (xb >> 7)) & 1) << 9;
+            o += (((y >> 1) ^ (xb >> 7)) & 1) << 8;
+            o += (((y >> 2) ^ (xb >> 6)) & 1) << 7;
             o += (y & 1) << 6;
-            o += (x & 15) << 2;
+            o += xb & 63;
         }
         return o;
     }
@@ -614,20 +650,21 @@ static uint32_t radeon_3d_tile_offset(uint32_t base, int tile,
     }
     switch (bypp) {
     case 1:
-        tw = 8;
-        th = 4;
-        break;
-    case 2:
-        tw = micro == 1 ? 8 : 4;
-        th = micro == 1 ? 2 : 4;
-        break;
-    default:
-        tw = 4;
+        tw = 3;
         th = 2;
         break;
+    case 2:
+        tw = micro == 1 ? 3 : 2;
+        th = micro == 1 ? 1 : 2;
+        break;
+    default:
+        tw = 2;
+        th = 1;
+        break;
     }
-    return (y / th) * pitch * th + (x / tw) * 32 + (y % th) * tw * bypp +
-           (x % tw) * bypp;
+    /* x and y are not negative */
+    return ((y >> th) << th) * pitch + (x >> tw) * 32 +
+           ((y & ((1 << th) - 1)) << tw) * bypp + (x & ((1 << tw) - 1)) * bypp;
 }
 
 static void rgb565_to_float(uint16_t v, float out[4])
@@ -701,8 +738,8 @@ static void radeon_dxt_texel(const ATITexture *t, const ATITexLevel *l,
 }
 
 /* texel x, y of a level, both in the level */
-static void radeon_tex_fetch(const ATITexture *t, int level, int x, int y,
-                          float out[4])
+static inline void radeon_tex_fetch(const ATITexture *t, int level, int x,
+                                    int y, float out[4])
 {
     const ATITexLevel *l = &t->lvl[level];
     uint32_t v;
@@ -718,7 +755,8 @@ static void radeon_tex_fetch(const ATITexture *t, int level, int x, int y,
          * (UYVY). Without YUV_TO_RGB the components come as they are.
          */
         uint32_t pair = radeon_ld(t->data, l->off +
-                                  radeon_3d_tile_offset(0, t->tile, l->pitch,
+                                  radeon_3d_tile_offset(t->tbase + l->off,
+                                                        t->tile, l->pitch,
                                                         x & ~1, y, 2),
                                   4, t->xm);
         int yy, u, vv;
@@ -749,9 +787,9 @@ static void radeon_tex_fetch(const ATITexture *t, int level, int x, int y,
         out[3] = 1.0f;
         return;
     }
-    v = radeon_ld(t->data, l->off + radeon_3d_tile_offset(0, t->tile,
-                                                          l->pitch, x, y,
-                                                          t->bypp),
+    v = radeon_ld(t->data, l->off + radeon_3d_tile_offset(t->tbase + l->off,
+                                                          t->tile, l->pitch,
+                                                          x, y, t->bypp),
                   t->bypp, t->xm);
     v = radeon_swap(v, t->bypp, t->swap);
     radeon_texel_decode(t, v, out);
@@ -1006,6 +1044,9 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     if (!radeon_tex_map(s, addr, size, &t->data, &t->copy, &t->xm)) {
         return false;
     }
+    if (!radeon_gpu_vram_offset(s, addr, &t->tbase)) {
+        t->tbase = addr;
+    }
     trace_radeon_3d_texture(n, offset, fmt, filter, t->copy ? -1 : t->xm);
     /*
      * A cube map: TXOFFSET has face 0, PP_CUBIC_OFFSET the other five,
@@ -1094,7 +1135,7 @@ static float radeon_comb_arg_alpha(int arg, const float cur[4],
     }
 }
 
-static float radeon_comb_op(uint32_t ctl, float a, float b, float cc)
+static inline float radeon_comb_op(uint32_t ctl, float a, float b, float cc)
 {
     float r;
 
@@ -1119,14 +1160,13 @@ static float radeon_comb_op(uint32_t ctl, float a, float b, float cc)
 static void radeon_combine(ATI3DCtx *c, int n, float cur[4], const float dif[4],
                         const float spec[4], float tx[][4])
 {
-    RadeonState *s = c->s;
-    uint32_t cb = r3d(s, R3D_PP_TXCBLEND(n));
-    uint32_t ab = r3d(s, R3D_PP_TXABLEND(n));
-    float tf[4], a[3], b[3], cc[3], res[4];
+    uint32_t cb = c->cblend[n];
+    uint32_t ab = c->ablend[n];
+    const float *tf = c->tfactor[n];
+    float a[3], b[3], cc[3], res[4];
     float aa, ba, ca;
     int i;
 
-    argb_to_float(r3d(s, R3D_PP_TFACTOR(n)), tf);
     radeon_comb_arg_color(cb & 0x1f, cur, dif, spec, tf, tx, a);
     radeon_comb_arg_color((cb >> 5) & 0x1f, cur, dif, spec, tf, tx, b);
     radeon_comb_arg_color((cb >> 10) & 0x1f, cur, dif, spec, tf, tx, cc);
@@ -1449,6 +1489,21 @@ static uint8_t radeon_stencil_op(int op, uint8_t v, uint8_t ref)
     default:
         return v;
     }
+}
+
+/* whether z passes the depth test at x, y, without writing anything */
+static bool radeon_depth_pass(ATI3DCtx *c, int x, int y, float z)
+{
+    RadeonState *s = c->s;
+    uint32_t off = c->zb_offset + (y * c->zb_pitch + x) * c->zb_bypp;
+    uint32_t d, znew;
+
+    if (off + c->zb_bypp > s->vga.vram_size) {
+        return true;
+    }
+    d = radeon_ld(s->vga.vram_ptr, off, c->zb_bypp, c->zxm);
+    znew = (uint32_t)((double)clampf(z) * c->zmask);
+    return radeon_compare(ZS_Z_TEST(c->zs_cntl), znew, d & c->zmask);
 }
 
 /*
@@ -1934,6 +1989,45 @@ static float radeon_edge(const ATIVertex *a, const ATIVertex *b, float x,
  * The triangles go clockwise on the screen (y goes down), so a top edge
  * goes to the right and a left edge goes up.
  */
+/*
+ * Narrows xs..xe on row py to the pixels at most one away from the inside
+ * of edge a-b (radeon_edge() >= 0). Returns false if none are left.
+ */
+static bool radeon_span(const ATIVertex *a, const ATIVertex *b, float py,
+                        float off, int *xs, int *xe)
+{
+    float k = (b->x - a->x) * (py - a->y);
+    float dy = b->y - a->y;
+    float lim;
+
+    /* edge(px) = k - dy * (px - a->x) */
+    if (dy == 0.0f) {
+        return k >= 0.0f;
+    }
+    lim = a->x + k / dy - off;
+    if (!isfinite(lim)) {
+        return true;
+    }
+    if (dy > 0) {
+        /* px <= lim */
+        if (lim < *xs - 2) {
+            return false;
+        }
+        if (lim < *xe) {
+            *xe = (int)floorf(lim) + 1;
+        }
+    } else {
+        /* px >= lim */
+        if (lim > *xe + 2) {
+            return false;
+        }
+        if (lim > *xs) {
+            *xs = (int)ceilf(lim) - 1;
+        }
+    }
+    return *xs <= *xe;
+}
+
 static bool radeon_top_left(const ATIVertex *a, const ATIVertex *b)
 {
     return (a->y == b->y && b->x > a->x) || b->y < a->y;
@@ -1951,7 +2045,7 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
     ATISetup st;
     float idet;
     int x0, y0, x1, y1, x, y, i;
-    bool tl0, tl1, tl2, cw, front;
+    bool tl0, tl1, tl2, cw, front, early_z;
 
     if (area == 0.0f || !isfinite(area)) {
         return;
@@ -1997,9 +2091,22 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
     tl1 = radeon_top_left(cc, a);
     tl2 = radeon_top_left(a, b);
 
+    early_z = c->z_test && !c->stencil && !(c->pp_cntl & PP_ALPHA_TEST_ENABLE);
     for (y = y0; y <= y1; y++) {
-        for (x = x0; x <= x1; x++) {
-            float px = x + off, py = y + off;
+        float py = y + off;
+        int xs = x0, xe = x1;
+
+        /*
+         * Where the row crosses the edges, give or take a pixel: only the
+         * pixels between are tested, the same way as before.
+         */
+        if (!radeon_span(b, cc, py, off, &xs, &xe) ||
+            !radeon_span(cc, a, py, off, &xs, &xe) ||
+            !radeon_span(a, b, py, off, &xs, &xe)) {
+            continue;
+        }
+        for (x = xs; x <= xe; x++) {
+            float px = x + off;
             float w0 = radeon_edge(b, cc, px, py);
             float w1 = radeon_edge(cc, a, px, py);
             float w2 = radeon_edge(a, b, px, py);
@@ -2008,6 +2115,15 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
             if (w0 < 0 || w1 < 0 || w2 < 0 ||
                 (w0 == 0 && !tl0) || (w1 == 0 && !tl1) ||
                 (w2 == 0 && !tl2)) {
+                continue;
+            }
+            /*
+             * A fragment that fails the depth test, with no stencil and no
+             * alpha test, changes nothing: leave it before shading it.
+             */
+            if (early_z && !radeon_depth_pass(c, x, y,
+                                              radeon_peval(&st.z, px, py) +
+                                              st.zbias)) {
                 continue;
             }
             radeon_frag_eval(c, &st, px, py, &f);
@@ -2674,6 +2790,13 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
 
     c->dirty_lo = UINT32_MAX;
     c->zdirty_lo = UINT32_MAX;
+    if (!c->r200) {
+        for (n = 0; n < R100_UNITS; n++) {
+            c->cblend[n] = r3d(s, R3D_PP_TXCBLEND(n));
+            c->ablend[n] = r3d(s, R3D_PP_TXABLEND(n));
+            argb_to_float(r3d(s, R3D_PP_TFACTOR(n)), c->tfactor[n]);
+        }
+    }
     for (n = 0; n < c->units; n++) {
         if (c->pp_cntl & PP_TEX_ENABLE(n)) {
             radeon_tex_setup(c, n);
@@ -3979,6 +4102,59 @@ static void radeon_indx_buffer(RadeonState *s, uint32_t addr, uint32_t n)
     g_free(buf);
 }
 
+/*
+ * 3D_CLEAR_ZMASK, the fast depth clear of HyperZ: it marks tiles of the
+ * depth buffer cleared in the Z mask, so they read as RB3D_DEPTHCLEARVALUE
+ * until drawn in. With no Z mask here the tiles are cleared at once.
+ * ATI's Windows 98 OpenGL driver clears the whole buffer this way every
+ * frame: on the RV100 a tile is 16x16 pixels and the first one is given
+ * times 32 (as the Linux DRM's radeon_cp_dispatch_clear() has it).
+ */
+#define R3D_DEPTHCLEARVALUE     0x3230
+
+static void radeon_clear_zmask(RadeonState *s, uint32_t first, uint32_t n)
+{
+    uint32_t zs = r3d(s, R3D_ZSTENCILCNTL);
+    int zf = ZS_DEPTH_FORMAT(zs);
+    int bypp = zf == 0 || zf == 7 ? 2 : 4;
+    uint32_t zmask = zf == 0 || zf == 7 ? 0xffff :
+                     zf == 2 || zf == 3 || zf == 9 ? 0xffffff : 0xffffffff;
+    uint32_t pitch = r3d(s, R3D_DEPTHPITCH) & 0x1ff8;
+    uint32_t base = radeon_fb_offset(s, r3d(s, R3D_DEPTHOFFSET) & ~0xf);
+    uint32_t clear = r3d(s, R3D_DEPTHCLEARVALUE) & zmask;
+    uint32_t across = pitch / 16, t, lo = UINT32_MAX, hi = 0;
+    int xm = radeon_vram_xm(s, base);
+
+    if (!across) {
+        return;
+    }
+    n = MIN(n, 0x10000);
+    for (t = first / 32; t < first / 32 + n; t++) {
+        uint32_t x0 = (t % across) * 16, y0 = (t / across) * 16, x, y;
+
+        for (y = y0; y < y0 + 16; y++) {
+            uint32_t row = base + (y * pitch + x0) * bypp;
+
+            if (row + 16 * bypp > s->vga.vram_size) {
+                goto done;
+            }
+            for (x = 0; x < 16; x++) {
+                uint32_t off = row + x * bypp;
+                uint32_t v = radeon_ld(s->vga.vram_ptr, off, bypp, xm);
+
+                radeon_st(s->vga.vram_ptr, off, bypp, xm,
+                          (v & ~zmask) | clear);
+            }
+            lo = MIN(lo, row);
+            hi = MAX(hi, row + 16 * bypp);
+        }
+    }
+done:
+    if (lo < hi) {
+        memory_region_set_dirty(&s->vga.vram, lo, hi - lo);
+    }
+}
+
 void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
 {
     switch (op) {
@@ -4008,7 +4184,10 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
             radeon_draw_aos(s, d[0], d[1], d + 2, n - 2);
         }
         break;
-    case 0x32: /* 3D_CLEAR_ZMASK: no HyperZ here, so nothing to clear */
+    case 0x32: /* 3D_CLEAR_ZMASK: first tile, tiles, clear pattern */
+        if (n >= 2) {
+            radeon_clear_zmask(s, d[0], d[1]);
+        }
         break;
     case 0x33: /* 3D_INDX_BUFFER: the port, address and dwords of indices */
         if (n >= 3) {
