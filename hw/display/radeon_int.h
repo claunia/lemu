@@ -323,6 +323,9 @@ void radeon_cp_init(RadeonState *s);
 void radeon_cp_exit(RadeonState *s);
 bool radeon_cp_busy(RadeonState *s);
 
+#define RADEON_GUI_IDLE_INT BIT(19)
+
+void radeon_2d_complete(RadeonState *s);
 void radeon_2d_blt(RadeonState *s);
 void radeon_2d_line(RadeonState *s, uint32_t end);
 void radeon_2d_bresenham(RadeonState *s, uint32_t err, uint32_t inc,

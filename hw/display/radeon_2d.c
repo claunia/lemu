@@ -720,6 +720,7 @@ void radeon_2d_blt(RadeonState *s)
     if (radeon_2d_do_blt(&ctx, s->use_pixman, &vis)) {
         radeon_set_dirty(&ctx, &vis);
     }
+    radeon_2d_complete(s);
 }
 
 /* One pixel of a line, if it is in the scissor and in VRAM */
@@ -797,7 +798,7 @@ void radeon_2d_line(RadeonState *s, uint32_t end)
             y += sy;
         }
     }
-    radeon_set_dirty(&ctx, &box);
+    radeon_set_dirty(&ctx, &box);    radeon_2d_complete(s);
 }
 
 /*
@@ -837,6 +838,7 @@ void radeon_2d_bresenham(RadeonState *s, uint32_t err, uint32_t inc,
         }
     }
     radeon_set_dirty(&ctx, &box);
+    radeon_2d_complete(s);
 }
 
 /*
@@ -1003,6 +1005,9 @@ void radeon_host_data_write(RadeonState *s, uint32_t data, bool last)
     radeon_host_data_word(s, data);
     if (last) {
         radeon_host_data_finish(s);
+    }
+    if (!s->host_data.active) {
+        radeon_2d_complete(s);
     }
 }
 

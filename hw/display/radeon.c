@@ -1007,6 +1007,13 @@ static void radeon_vga_update_irq(RadeonState *s)
     pci_set_irq(&s->dev, !!(s->regs.gen_int_status & s->regs.gen_int_cntl));
 }
 
+/* the 2D engine finished an operation: it is idle again */
+void radeon_2d_complete(RadeonState *s)
+{
+    s->regs.gen_int_status |= RADEON_GUI_IDLE_INT;
+    radeon_vga_update_irq(s);
+}
+
 static inline uint32_t radeon_reg_read_offs(uint32_t reg, int offs,
                                          unsigned int size)
 {
@@ -2766,7 +2773,8 @@ static void radeon_vga_reset(DeviceState *dev)
 
     /* the display registers take their reset values */
     s->regs.gen_int_cntl = 0;
-    s->regs.gen_int_status = 0;
+    /* the engine is idle after a reset */
+    s->regs.gen_int_status = RADEON_GUI_IDLE_INT;
     s->regs.crtc_gen_cntl = RADEON_CRTC_GEN_CNTL_RESET;
     s->regs.crtc_ext_cntl = 0;
     s->regs.dac_cntl = RADEON_DAC_CNTL_RESET;
