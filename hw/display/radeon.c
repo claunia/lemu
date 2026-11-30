@@ -674,6 +674,10 @@ static uint32_t radeon_cursor_blend(RadeonState *s, uint32_t px, uint32_t dst)
     uint32_t a = px >> 24, v = 0xff000000;
     bool premult = radeon_cursor_mode(s) == CRTC_CUR_MODE_ARGB_PREMULT;
 
+    if (!a) {
+        /* clear, also in a premultiplied cursor with colour left in it */
+        return dst;
+    }
     for (int sh = 0; sh < 24; sh += 8) {
         uint32_t c = (px >> sh) & 0xff, d = (dst >> sh) & 0xff;
 
@@ -719,16 +723,18 @@ static uint32_t radeon_cursor_hash(RadeonState *s)
 }
 
 /*
- * One line of a mono cursor plane: 64 pixels, the leftmost in the top bit.
- * The frame buffer is kept in the card's own swap model, so the mono planes
- * are read as they are stored.
+ * One line of a mono cursor plane: 64 pixels, the leftmost in the top bit,
+ * read as the card sees it, through the swap of its memory. The HP-UX
+ * 11.31 X server writes its mono cursor through the 32 bit swap.
  */
 static uint64_t radeon_cursor_bits(RadeonState *s, uint32_t off)
 {
+    const uint8_t *p = s->vga.vram_ptr;
+    int xm = radeon_vram_xm(s, off);
     uint64_t v = 0;
 
     for (int i = 0; i < 8; i++) {
-        v = v << 8 | s->vga.vram_ptr[off + i];
+        v = v << 8 | p[(off + i) ^ xm];
     }
     return v;
 }
@@ -747,8 +753,10 @@ static void radeon_cursor_define(RadeonState *s)
     int lines = radeon_cursor_lines(s->regs.cur_hv_offs);
     QEMUCursor *c;
 
-    if ((s->regs.cur_offset & BIT(31)) || s->cursor_guest_mode) {
-        return; /* Do not update cursor if locked or rendered by guest */
+    if ((s->regs.cur_offset & BIT(31)) || s->cursor_guest_mode ||
+        !s->cursor_host_visible) {
+        /* not if locked, rendered by the guest or not shown */
+        return;
     }
     s->cursor_hash = radeon_cursor_hash(s);
     srcoff = s->regs.cur_offset & 0x07fffff0;
@@ -807,6 +815,56 @@ static void radeon_cursor_define(RadeonState *s)
     qemu_console_set_cursor(s->vga.con, s->cursor);
 }
 
+/*
+ * The display shows the cursor only in a native mode: with CUR_EN, the
+ * CRTC on and the VBE mode that it set still on (a VGA sequencer reset
+ * turns that off, as firmware does when it goes back to its VGA console).
+ */
+static bool radeon_cursor_shown(RadeonState *s)
+{
+    return (s->regs.crtc_gen_cntl &
+            (CRTC2_CUR_EN | CRTC2_EXT_DISP_EN | CRTC2_EN)) ==
+           (CRTC2_CUR_EN | CRTC2_EXT_DISP_EN | CRTC2_EN) &&
+           (s->vga.vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED);
+}
+
+/* the host shows no cursor, and gets the next image even if unchanged */
+static void radeon_cursor_hide_host(RadeonState *s)
+{
+    QEMUCursor *hidden = cursor_builtin_hidden();
+
+    qemu_console_set_cursor(s->vga.con, hidden);
+    cursor_unref(hidden);
+    cursor_unref(s->cursor);
+    s->cursor = NULL;
+}
+
+/* the cursor is shown or hidden as the display mode now says */
+static void radeon_cursor_update(RadeonState *s)
+{
+    bool shown = radeon_cursor_shown(s);
+
+    if (s->cursor_guest_mode) {
+        if (s->vga.force_shadow != shown) {
+            s->vga.force_shadow = shown;
+            s->vga.graphic_mode = -1;
+        }
+        return;
+    }
+    if (shown == s->cursor_host_visible) {
+        return;
+    }
+    s->cursor_host_visible = shown;
+    if (shown) {
+        radeon_cursor_define(s);
+        qemu_console_set_mouse(s->vga.con, s->regs.cur_hv_pos >> 16,
+                               s->regs.cur_hv_pos & 0xffff, true);
+    } else {
+        radeon_cursor_hide_host(s);
+        qemu_console_set_mouse(s->vga.con, 0, 0, false);
+    }
+}
+
 /* Where the cursor image is, read from the registers as the guest set them */
 static bool radeon_cursor_state(VGACommonState *vga, QemuCursorState *cs)
 {
@@ -815,7 +873,7 @@ static bool radeon_cursor_state(VGACommonState *vga, QemuCursorState *cs)
     uint32_t img = s->regs.cur_offset & 0x07fffff0;
     uint32_t len = radeon_cursor_32bpp(s) ? 64 * 64 * 4 : 64 * 16;
 
-    cs->visible = s->regs.crtc_gen_cntl & CRTC2_CUR_EN;
+    cs->visible = radeon_cursor_shown(s);
     /* less the part hidden beyond the left and top edges */
     cs->x = (int)(s->regs.cur_hv_pos >> 16) - radeon_cursor_xoff(offs);
     cs->y = (int)(s->regs.cur_hv_pos & 0xffff) - (int)(offs & 0x3f);
@@ -831,10 +889,16 @@ static bool radeon_cursor_state(VGACommonState *vga, QemuCursorState *cs)
 static void radeon_cursor_invalidate(VGACommonState *vga)
 {
     RadeonState *s = container_of(vga, RadeonState, vga);
-    int size = (s->regs.crtc_gen_cntl & CRTC2_CUR_EN) ? 64 : 0;
+    int size = radeon_cursor_shown(s) ? 64 : 0;
 
     if (s->regs.cur_offset & BIT(31)) {
-        return; /* Do not update cursor if locked */
+        /* locked: the image and position wait, but it shows or hides */
+        if (s->cursor_size != size) {
+            s->cursor_size = size;
+            vga_invalidate_scanlines(vga, vga->hw_cursor_y,
+                                     vga->hw_cursor_y + 63);
+        }
+        return;
     }
     if (s->cursor_size != size ||
         vga->hw_cursor_x != s->regs.cur_hv_pos >> 16 ||
@@ -864,7 +928,7 @@ static void radeon_cursor_draw_line(VGACommonState *vga, uint8_t *d, int scr_y)
     int xoff = radeon_cursor_xoff(s->cursor_hv_offs);
     int lines = radeon_cursor_lines(s->cursor_hv_offs);
 
-    if (!(s->regs.crtc_gen_cntl & CRTC2_CUR_EN) ||
+    if (!s->cursor_size ||
         scr_y < vga->hw_cursor_y || scr_y >= vga->hw_cursor_y + lines ||
         scr_y > s->regs.crtc_v_total_disp >> 16) {
         return;
@@ -1160,7 +1224,7 @@ static void radeon_crtc_frame(RadeonState *s)
      * Guests also change the cursor's image in place, without writing a
      * cursor register (busy pointers): the host's copy follows it.
      */
-    if (!s->cursor_guest_mode && (s->regs.crtc_gen_cntl & CRTC2_CUR_EN) &&
+    if (!s->cursor_guest_mode && s->cursor_host_visible &&
         !(s->regs.cur_offset & BIT(31)) &&
         radeon_cursor_hash(s) != s->cursor_hash) {
         radeon_cursor_define(s);
@@ -1776,19 +1840,6 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
                 radeon_cursor_define(s);
             }
         }
-        if ((val & CRTC2_CUR_EN) != (s->regs.crtc_gen_cntl & CRTC2_CUR_EN)) {
-            if (s->cursor_guest_mode) {
-                s->vga.force_shadow = !!(s->regs.crtc_gen_cntl & CRTC2_CUR_EN);
-            } else {
-                if (s->regs.crtc_gen_cntl & CRTC2_CUR_EN) {
-                    radeon_cursor_define(s);
-                }
-                qemu_console_set_mouse(s->vga.con, s->regs.cur_hv_pos >> 16,
-                                       s->regs.cur_hv_pos & 0xffff,
-                                       (s->regs.crtc_gen_cntl &
-                                        CRTC2_CUR_EN) != 0);
-            }
-        }
         if ((val ^ s->regs.crtc_gen_cntl) &
             (CRTC2_EXT_DISP_EN | CRTC2_EN |
              CRTC_PIX_WIDTH_MASK)) {
@@ -1799,6 +1850,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             /* a new frame, or the 60 Hz frame without the CRTC */
             radeon_crtc_start(s);
         }
+        radeon_cursor_update(s);
         break;
     }
     case CRTC_EXT_CNTL ... CRTC_EXT_CNTL + 3:
@@ -2076,7 +2128,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
          * CUR_HORZ_VERT_OFF and _POSN locked, then unlock it here.
          */
         if (unlock && !s->cursor_guest_mode &&
-            (s->regs.crtc_gen_cntl & CRTC2_CUR_EN)) {
+            s->cursor_host_visible) {
             qemu_console_set_mouse(s->vga.con, s->regs.cur_hv_pos >> 16,
                                    s->regs.cur_hv_pos & 0xffff, true);
         }
@@ -2095,7 +2147,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
             radeon_cursor_define(s);
         }
         if (!s->cursor_guest_mode &&
-            (s->regs.crtc_gen_cntl & CRTC2_CUR_EN) && !(t & BIT(31))) {
+            s->cursor_host_visible && !(t & BIT(31))) {
             qemu_console_set_mouse(s->vga.con, s->regs.cur_hv_pos >> 16,
                                    s->regs.cur_hv_pos & 0xffff, true);
         }
@@ -2493,6 +2545,46 @@ static const MemoryRegionOps radeon_mm_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
+/*
+ * The display: VGA's, after the cursor has followed the mode, which the
+ * VGA ports can also change (a sequencer reset leaves the native mode).
+ */
+static void radeon_graphic_invalidate(void *opaque)
+{
+    RadeonState *s = opaque;
+
+    s->vga.hw_ops->invalidate(&s->vga);
+}
+
+static bool radeon_graphic_update(void *opaque)
+{
+    RadeonState *s = opaque;
+
+    radeon_cursor_update(s);
+    return s->vga.hw_ops->gfx_update(&s->vga);
+}
+
+static void radeon_graphic_text_update(void *opaque, uint32_t *text)
+{
+    RadeonState *s = opaque;
+
+    s->vga.hw_ops->text_update(&s->vga, text);
+}
+
+static bool radeon_graphic_cursor_state(void *opaque, QemuCursorState *cs)
+{
+    RadeonState *s = opaque;
+
+    return radeon_cursor_state(&s->vga, cs);
+}
+
+static const GraphicHwOps radeon_graphic_ops = {
+    .invalidate = radeon_graphic_invalidate,
+    .gfx_update = radeon_graphic_update,
+    .text_update = radeon_graphic_text_update,
+    .cursor_state = radeon_graphic_cursor_state,
+};
+
 static void radeon_vga_realize(PCIDevice *dev, Error **errp)
 {
     RadeonState *s = RADEON(dev);
@@ -2579,11 +2671,13 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     vga->vbe_keep_legacy_regs = true;
     vga_init(vga, OBJECT(s), pci_address_space(dev),
              pci_address_space_io(dev), true);
-    vga->con = qemu_graphic_console_create(DEVICE(s), 0, s->vga.hw_ops, vga);
-    vga->cursor_state = radeon_cursor_state;
+    vga->con = qemu_graphic_console_create(DEVICE(s), 0, &radeon_graphic_ops,
+                                           s);
     if (s->cursor_guest_mode) {
         vga->cursor_invalidate = radeon_cursor_invalidate;
         vga->cursor_draw_line = radeon_cursor_draw_line;
+        /* the screen has the cursor: the host shows none */
+        radeon_cursor_hide_host(s);
     }
 
     /* ddc, edid */
@@ -2701,7 +2795,11 @@ static void radeon_vga_reset(DeviceState *dev)
     s->cursor_offset = 0;
     s->cursor_hv_offs = 0;
     s->vga.force_shadow = false;
-    if (!s->cursor_guest_mode) {
+    if (s->cursor_guest_mode) {
+        radeon_cursor_hide_host(s);
+    } else if (s->cursor_host_visible) {
+        s->cursor_host_visible = false;
+        radeon_cursor_hide_host(s);
         qemu_console_set_mouse(s->vga.con, 0, 0, false);
     }
     radeon_vga_update_irq(s);

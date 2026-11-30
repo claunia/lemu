@@ -232,6 +232,7 @@ struct RadeonState {
     uint32_t cursor_offset;
     uint32_t cursor_hv_offs;
     uint32_t cursor_hash;       /* of what the host cursor was made from */
+    bool cursor_host_visible;   /* the host shows the cursor */
     QEMUCursor *cursor;
     QEMUTimer vblank_timer;
     bitbang_i2c_interface bbi2c;
