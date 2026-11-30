@@ -43,6 +43,7 @@
 #define PP_TXCBLEND_0           0x1c60
 #define PP_TXABLEND_0           0x1c64
 #define RB3D_STENCILREFMASK     0x1d7c
+#define PP_CUBIC_OFFSET_T0(f)   (0x1dd0 + (f) * 4)
 #define SE_CNTL_STATUS          0x2140
 #define RE_TOP_LEFT             0x26c0
 
@@ -72,6 +73,8 @@
 
 #define VTX_PKCOLOR         (1 << 3)
 #define VTX_ST0             (1 << 7)
+#define VTX_ST2             (1 << 10)
+#define VTX_Q0              (1 << 14)
 #define VTX_Z               (1u << 31)
 #define FMT_COLOR           (VTX_Z | VTX_PKCOLOR)
 #define FMT_TEX             (VTX_Z | VTX_PKCOLOR | VTX_ST0)
@@ -408,6 +411,121 @@ static void test_nonsurf_swap(void)
     tex_state(&t, 0);
     tex_rect(&t, 0, 0, 4);
     g_assert_cmphex(pixel(&t, 2, 2), ==, RED);
+    stop(&t);
+}
+
+/* the third texture unit of the R100 replaces the colour */
+static void test_tex_unit2(void)
+{
+    uint32_t d[2 + 3 * 6] = {
+        VTX_Z | VTX_PKCOLOR | VTX_ST2, PRIM_RECTS | WALK_DATA | 3 << 16,
+        f2u(0), f2u(0), f2u(0.5f), 0xffffffff, f2u(0), f2u(0),
+        f2u(8), f2u(0), f2u(0.5f), 0xffffffff, f2u(1), f2u(0),
+        f2u(8), f2u(8), f2u(0.5f), 0xffffffff, f2u(1), f2u(1),
+    };
+    Ctx t;
+
+    start(&t);
+    clear(&t, DEPTH_16);
+    qpci_io_writel(t.dev, t.fb, TEX, GREEN);
+    reg(&t, RB3D_CNTL, RB_COLOR_ARGB8888);
+    reg(&t, PP_CNTL, 1 << 6 | 1 << 14);
+    reg(&t, PP_TXCBLEND_0 + 2 * 0x18, 14 | 1 << 16 | 1 << 23);   /* T2 */
+    reg(&t, PP_TXABLEND_0 + 2 * 0x18, 7 | 1 << 16 | 1 << 23);
+    reg(&t, PP_TXFILTER_0 + 2 * 0x18, 0);
+    reg(&t, PP_TXFORMAT_0 + 2 * 0x18, 6 | 0x40);
+    reg(&t, PP_TXOFFSET_0 + 2 * 0x18, TEX);
+    pkt3(&t, 0x29, d, ARRAY_SIZE(d));
+    g_assert_cmphex(pixel(&t, 4, 4), ==, GREEN);
+    stop(&t);
+}
+
+/*
+ * A cube map of 1 x 1 faces, a colour each: s, t and q (r) point at the
+ * faces +x, -x, +y, -y, +z and -z in turn.
+ */
+static void test_cube(void)
+{
+    static const uint32_t colour[6] = {
+        RED, GREEN, BLUE, 0xffffff00, 0xff00ffff, 0xffff00ff,
+    };
+    static const float dir[6][3] = {
+        { 1, 0.2f, 0.1f }, { -1, 0.1f, 0.2f }, { 0.2f, 1, 0.1f },
+        { 0.1f, -1, 0.2f }, { 0.2f, 0.1f, 1 }, { 0.1f, 0.2f, -1 },
+    };
+    int f, i;
+    Ctx t;
+
+    start(&t);
+    clear(&t, DEPTH_16);
+    for (f = 0; f < 6; f++) {
+        qpci_io_writel(t.dev, t.fb, TEX + f * 0x100, colour[f]);
+    }
+    tex_state(&t, 0);
+    reg(&t, PP_TXFILTER_0, 0);
+    reg(&t, PP_TXFORMAT_0, 6 | 0x40 | 1u << 30);     /* CUBIC_MAP_ENABLE */
+    for (f = 1; f < 6; f++) {
+        reg(&t, PP_CUBIC_OFFSET_T0(f - 1), TEX + f * 0x100);
+    }
+    for (f = 0; f < 6; f++) {
+        float x = f * 8;
+        uint32_t d[2 + 3 * 7] = {
+            FMT_TEX | VTX_Q0, PRIM_RECTS | WALK_DATA | 3 << 16,
+        };
+
+        for (i = 0; i < 3; i++) {
+            uint32_t *v = d + 2 + i * 7;
+
+            v[0] = f2u(x + (i ? 4 : 0));
+            v[1] = f2u(i == 2 ? 4 : 0);
+            v[2] = f2u(0.5f);
+            v[3] = 0xffffffff;
+            v[4] = f2u(dir[f][0]);
+            v[5] = f2u(dir[f][1]);
+            v[6] = f2u(dir[f][2]);
+        }
+        pkt3(&t, 0x29, d, ARRAY_SIZE(d));
+        g_assert_cmphex(pixel(&t, x + 2, 2), ==, colour[f]);
+    }
+    stop(&t);
+}
+
+/*
+ * 3D_DRAW_INDX without indices, then 3D_INDX_BUFFER with them in memory;
+ * the vertices are interleaved in one array (x, y, z, colour).
+ */
+static void test_indx_buffer(void)
+{
+    static const float xy[4][2] = { { 8, 8 }, { 40, 8 }, { 40, 40 }, { 8, 40 } };
+    uint32_t vb[4 * 4], ib[3];
+    uint32_t aos[3] = { 1, 4 | 4 << 8, VB };
+    uint32_t draw[2] = { FMT_COLOR, PRIM_TRIS | WALK_IND | 6 << 16 };
+    uint32_t indx[3] = { 0x80000000 | 0x2040 >> 2, VB + 0x100, 3 };
+    int i;
+    Ctx t;
+
+    start(&t);
+    clear(&t, DEPTH_16);
+    reg(&t, RB3D_CNTL, RB_COLOR_ARGB8888);
+    for (i = 0; i < 4; i++) {
+        vb[i * 4] = cpu_to_le32(f2u(xy[i][0]));
+        vb[i * 4 + 1] = cpu_to_le32(f2u(xy[i][1]));
+        vb[i * 4 + 2] = cpu_to_le32(f2u(0.5f));
+        vb[i * 4 + 3] = cpu_to_le32(BLUE);
+    }
+    ib[0] = cpu_to_le32(0 | 1 << 16);
+    ib[1] = cpu_to_le32(2 | 0 << 16);
+    ib[2] = cpu_to_le32(2 | 3 << 16);
+    qpci_memwrite(t.dev, t.fb, VB, vb, sizeof(vb));
+    qpci_memwrite(t.dev, t.fb, VB + 0x100, ib, sizeof(ib));
+    reg(&t, SE_CNTL_STATUS, 0);
+    pkt3(&t, 0x2f, aos, ARRAY_SIZE(aos));
+    pkt3(&t, 0x2a, draw, ARRAY_SIZE(draw));
+    g_assert_cmphex(pixel(&t, 12, 36), ==, BLACK);
+    pkt3(&t, 0x33, indx, ARRAY_SIZE(indx));
+    g_assert_cmphex(pixel(&t, 12, 36), ==, BLUE);
+    g_assert_cmphex(pixel(&t, 36, 12), ==, BLUE);
+    g_assert_cmphex(pixel(&t, 50, 50), ==, BLACK);
     stop(&t);
 }
 
@@ -762,6 +880,9 @@ int main(int argc, char **argv)
     qtest_add_func("/radeon-3d/surface-swap", test_surface_swap);
     qtest_add_func("/radeon-3d/color-order", test_color_order);
     qtest_add_func("/radeon-3d/nonsurf-swap", test_nonsurf_swap);
+    qtest_add_func("/radeon-3d/tex-unit2", test_tex_unit2);
+    qtest_add_func("/radeon-3d/cube", test_cube);
+    qtest_add_func("/radeon-3d/indx-buffer", test_indx_buffer);
     qtest_add_func("/radeon-3d/rv100/tcl-transform", test_r100_tcl_transform);
     qtest_add_func("/radeon-3d/rv100/tcl-light", test_r100_tcl_light);
     qtest_add_func("/radeon-3d/rv100/tcl-texgen", test_r100_tcl_texgen);
