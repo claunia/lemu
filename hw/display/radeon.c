@@ -507,6 +507,16 @@ static uint32_t radeon_r200_alias(uint32_t addr)
         return 0x1c20;
     }
     /*
+     * RB3D_DEPTHCLEARVALUE, which 3D_CLEAR_ZMASK clears with: the Linux
+     * DRM writes it at 0x3230, ATI's Mac OS X driver at 0x1c30
+     */
+    if (addr == 0x1c30) {
+        return 0x3230;
+    }
+    if (addr == 0x3230) {
+        return 0x1c30;
+    }
+    /*
      * SE_VPORT_XSCALE to _ZOFFSET: Mesa writes them at 0x1d98, TinyGL at
      * 0x2098
      */
