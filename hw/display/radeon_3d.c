@@ -288,6 +288,7 @@ typedef struct ATI3DCtx {
     int cb_fmt;
     int cb_bypp;
     int cb_tile;                /* COLOR_TILE_ENABLE, COLOR_MICROTILE_ENABLE */
+    bool cb_sys;                /* in system memory: cb_offset a GPU address */
     int xm;                     /* byte address swap of the frame buffer */
     int clip_x0, clip_y0, clip_x1, clip_y1;
     uint32_t rb3d_cntl;
@@ -305,6 +306,7 @@ typedef struct ATI3DCtx {
     bool z_test, z_write, stencil;
     uint32_t zs_cntl;
     uint32_t zb_offset;
+    int zxm;
     int zb_pitch;               /* in pixels */
     int zb_bypp;
     uint32_t zmask;
@@ -315,6 +317,7 @@ typedef struct ATI3DCtx {
     int units;
     ATITexture tex[ATI_3D_UNITS];
     uint32_t dirty_lo, dirty_hi;
+    uint32_t zdirty_lo, zdirty_hi;  /* of the depth buffer */
     /*
      * With the R200's transform and lighting on, the vertices are in clip
      * space (rhw holds w): they are clipped and projected to the window
@@ -1448,7 +1451,7 @@ static bool radeon_depth_stencil(ATI3DCtx *c, int x, int y, float z)
     if (off + c->zb_bypp > s->vga.vram_size) {
         return true;
     }
-    d = radeon_ld(s->vga.vram_ptr, off, c->zb_bypp, c->xm);
+    d = radeon_ld(s->vga.vram_ptr, off, c->zb_bypp, c->zxm);
     zold = d & c->zmask;
     znew = (uint32_t)((double)clampf(z) * c->zmask);
     st = d >> 24;
@@ -1474,9 +1477,41 @@ static bool radeon_depth_stencil(ATI3DCtx *c, int x, int y, float z)
         nd = (nd & ~(c->st_wmask << 24)) | ((st & c->st_wmask) << 24);
     }
     if (nd != d) {
-        radeon_st(s->vga.vram_ptr, off, c->zb_bypp, c->xm, nd);
+        radeon_st(s->vga.vram_ptr, off, c->zb_bypp, c->zxm, nd);
+        c->zdirty_lo = MIN(c->zdirty_lo, off);
+        c->zdirty_hi = MAX(c->zdirty_hi, off + c->zb_bypp);
     }
     return pass;
+}
+
+/*
+ * A pixel of the colour buffer: in video memory, or in system memory
+ * through the GART or AGP (a colour buffer outside the video memory once
+ * the driver has placed it), where it may fault.
+ */
+static uint32_t radeon_cb_load(ATI3DCtx *c, uint32_t off)
+{
+    uint8_t b[4] = { 0 };
+
+    if (!c->cb_sys) {
+        return radeon_ld(c->s->vga.vram_ptr, off, c->cb_bypp, c->xm);
+    }
+    radeon_gpu_rw(c->s, off, b, c->cb_bypp, false);
+    return radeon_ld(b, 0, c->cb_bypp, 0);
+}
+
+static void radeon_cb_store(ATI3DCtx *c, uint32_t off, uint32_t v)
+{
+    uint8_t b[4];
+
+    if (!c->cb_sys) {
+        radeon_st(c->s->vga.vram_ptr, off, c->cb_bypp, c->xm, v);
+        c->dirty_lo = MIN(c->dirty_lo, off);
+        c->dirty_hi = MAX(c->dirty_hi, off + c->cb_bypp);
+        return;
+    }
+    radeon_st(b, 0, c->cb_bypp, 0, v);
+    radeon_gpu_rw(c->s, off, b, c->cb_bypp, true);
 }
 
 static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
@@ -1489,7 +1524,7 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
     uint32_t v, old = 0;
     int i;
 
-    if (off + c->cb_bypp > s->vga.vram_size) {
+    if (!c->cb_sys && off + c->cb_bypp > s->vga.vram_size) {
         return;
     }
     if ((c->pp_cntl & PP_ALPHA_TEST_ENABLE) &&
@@ -1502,7 +1537,7 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
     }
     if (c->rb3d_cntl & (RB_ALPHA_BLEND_ENABLE | RB_PLANE_MASK_ENABLE |
                         RB_ROP_ENABLE)) {
-        old = radeon_ld(s->vga.vram_ptr, off, c->cb_bypp, c->xm);
+        old = radeon_cb_load(c, off);
     }
     if (c->rb3d_cntl & RB_ALPHA_BLEND_ENABLE) {
         float dst[4], out[4];
@@ -1527,9 +1562,7 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
     if (c->rb3d_cntl & RB_PLANE_MASK_ENABLE) {
         v = (v & c->planemask) | (old & ~c->planemask);
     }
-    radeon_st(s->vga.vram_ptr, off, c->cb_bypp, c->xm, v);
-    c->dirty_lo = MIN(c->dirty_lo, off);
-    c->dirty_hi = MAX(c->dirty_hi, off + c->cb_bypp);
+    radeon_cb_store(c, off, v);
 }
 
 /* Fragments */
@@ -2530,7 +2563,7 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     uint32_t top_left = r3d(s, R3D_RE_TOP_LEFT);
     uint32_t wh = r3d(s, R3D_RE_WIDTH_HEIGHT);
     uint32_t pitch = r3d(s, R3D_COLORPITCH);
-    uint32_t refmask;
+    uint32_t refmask, co;
     int n;
 
     memset(c, 0, sizeof(*c));
@@ -2552,8 +2585,15 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
         qemu_log_mask(LOG_UNIMP, "radeon_3d: colour format %d\n", c->cb_fmt);
         return false;
     }
-    c->cb_offset = radeon_fb_offset(s, r3d(s, R3D_COLOROFFSET) & ~0xf);
-    c->xm = radeon_vram_xm(s, c->cb_offset);
+    co = r3d(s, R3D_COLOROFFSET) & ~0xf;
+    if (!radeon_gpu_vram_offset(s, co, &c->cb_offset)) {
+        c->cb_offset = radeon_fb_offset(s, co);
+        if (s->cp.mc_fb_location_set) {
+            c->cb_sys = true;
+            c->cb_offset = co;
+        }
+    }
+    c->xm = c->cb_sys ? 0 : radeon_vram_xm(s, c->cb_offset);
     c->cb_pitch = pitch & 0x1ff8;
     c->cb_tile = ((pitch >> 16) & 1) | (((pitch >> 17) & 1) << 1);
     if (!c->cb_pitch) {
@@ -2585,6 +2625,11 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
         int zf = ZS_DEPTH_FORMAT(c->zs_cntl);
 
         c->zb_offset = radeon_fb_offset(s, r3d(s, R3D_DEPTHOFFSET) & ~0xf);
+        /*
+         * the depth buffer goes through the swap of the colour buffer's
+         * aperture, unless that one is not in the video memory
+         */
+        c->zxm = c->cb_sys ? radeon_vram_xm(s, c->zb_offset) : c->xm;
         c->zb_pitch = r3d(s, R3D_DEPTHPITCH) & 0x1ff8;
         c->zb_bypp = zf == 0 || zf == 7 ? 2 : 4;
         c->zmask = zf == 0 || zf == 7 ? 0xffff :
@@ -2611,6 +2656,7 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     }
 
     c->dirty_lo = UINT32_MAX;
+    c->zdirty_lo = UINT32_MAX;
     for (n = 0; n < c->units; n++) {
         if (c->pp_cntl & PP_TEX_ENABLE(n)) {
             radeon_tex_setup(c, n);
@@ -2632,6 +2678,10 @@ static void radeon_3d_finish(ATI3DCtx *c)
     if (c->dirty_lo < c->dirty_hi) {
         memory_region_set_dirty(&c->s->vga.vram, c->dirty_lo,
                                 c->dirty_hi - c->dirty_lo);
+    }
+    if (c->zdirty_lo < c->zdirty_hi) {
+        memory_region_set_dirty(&c->s->vga.vram, c->zdirty_lo,
+                                c->zdirty_hi - c->zdirty_lo);
     }
 }
 
