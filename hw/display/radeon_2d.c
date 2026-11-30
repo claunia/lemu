@@ -31,6 +31,11 @@
 /* DP_BRUSH_DATATYPE >> 8 */
 #define BRUSH_TYPE_SOLID        13
 #define BRUSH_TYPE_SOLID_LINE   14
+/*
+ * No brush: the pattern is DP_BRUSH_FRGD_CLR, as for a solid one. The
+ * ATIRadeon.chip of AmigaOS 4.1 Final Edition fills this way (PATCOPY with
+ * brush type 15), on a real Radeon 9250 too.
+ */
 #define BRUSH_TYPE_NONE         15
 
 /* CLR_CMP_CNTL */
@@ -587,7 +592,6 @@ static bool radeon_2d_do_blt(const ATI2DCtx *ctx, uint8_t use_pixman,
 {
     QemuRect vis_src;
     unsigned int x, y, i, bypp = ctx->bpp / 8;
-    uint8_t rop = ctx->rop3 >> 16;
     bool use_src;
     bool solid;
 
@@ -597,11 +601,6 @@ static bool radeon_2d_do_blt(const ATI2DCtx *ctx, uint8_t use_pixman,
     }
     if (!ctx->dst_stride) {
         qemu_log_mask(LOG_GUEST_ERROR, "Zero dest pitch\n");
-        return false;
-    }
-    if (rop3_uses_pat(rop) && ctx->brush_type == BRUSH_TYPE_NONE) {
-        /* there is no brush, not a solid one */
-        qemu_log_mask(LOG_GUEST_ERROR, "ROP3 %x needs a brush\n", rop);
         return false;
     }
     if (!radeon_2d_clip(ctx, &vis_src, vis_dst)) {
@@ -629,8 +628,7 @@ static bool radeon_2d_do_blt(const ATI2DCtx *ctx, uint8_t use_pixman,
         }
     }
 
-    solid = ctx->brush_type == BRUSH_TYPE_SOLID ||
-            ctx->brush_type == BRUSH_TYPE_SOLID_LINE;
+    solid = ctx->brush_type >= BRUSH_TYPE_SOLID;
     if (ctx->write_mask != ctx->pix_mask || ctx->color_compare ||
         ctx->src_mask || (ctx->rop3 == ROP3_PATCOPY && !solid) ||
         (ctx->rop3 != ROP3_SRCCOPY && ctx->rop3 != ROP3_PATCOPY &&
@@ -760,12 +758,6 @@ static bool radeon_2d_line_setup(RadeonState *s, ATI2DCtx *ctx)
     if (!ctx->bpp || !ctx->dst_stride) {
         qemu_log_mask(LOG_UNIMP, "line: unsupported bpp %d or zero pitch\n",
                       ctx->bpp);
-        return false;
-    }
-    if (rop3_uses_pat(ctx->rop3 >> 16) &&
-        ctx->brush_type == BRUSH_TYPE_NONE) {
-        qemu_log_mask(LOG_GUEST_ERROR, "line: ROP3 %x needs a brush\n",
-                      ctx->rop3 >> 16);
         return false;
     }
     /* lines have no source */

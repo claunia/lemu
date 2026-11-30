@@ -1377,7 +1377,12 @@ static void ati_es1000_crtc_2d(void)
     g_assert_cmphex(qtest_readl(qts, IA64_RV100_FB_BASE + 0x2404), ==,
                     UINT32_MAX);
 
-    /* An absent pattern brush must not silently become a solid brush. */
+    /*
+     * With no brush the pattern is the brush foreground colour, as with a
+     * solid one: the ATIRadeon.chip of AmigaOS 4.1 Final Edition draws its
+     * fills as PATCOPY with brush type 15, on real Radeons too, and its
+     * desktop breaks if they draw nothing.
+     */
     qtest_memset(qts, IA64_RV100_FB_BASE + 0x2440, 0xa5,
                  2 * sizeof(uint32_t));
     qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DST_OFFSET, 0x2440);
@@ -1394,9 +1399,9 @@ static void ati_es1000_crtc_2d(void)
     qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DST_HEIGHT, 1);
     qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DST_WIDTH, 2);
     g_assert_cmphex(qtest_readl(qts, IA64_RV100_FB_BASE + 0x2440), ==,
-                    0xa5a5a5a5);
+                    0x11223344);
     g_assert_cmphex(qtest_readl(qts, IA64_RV100_FB_BASE + 0x2444), ==,
-                    0xa5a5a5a5);
+                    0x11223344);
 
     /* Radeon source function 4 skips pixels equal to the transparency key. */
     qtest_writel(qts, IA64_RV100_FB_BASE + 0x24c0, 0x11223344);
