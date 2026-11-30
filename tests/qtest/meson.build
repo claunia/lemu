@@ -44,7 +44,7 @@ endif
 
 qtests_pci = \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : []) +                  \
-  (config_all_devices.has_key('CONFIG_RADEON') ? ['radeon-3d-test', 'radeon-cursor-test', 'radeon-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_RADEON') ? ['radeon-3d-test', 'radeon-cursor-test', 'radeon-replay-test', 'radeon-test'] : []) + \
   (config_all_devices.has_key('CONFIG_CS4281') ? ['cs4281-test'] : []) +                   \
   (config_all_devices.has_key('CONFIG_IVSHMEM_DEVICE') ? ['ivshmem-test'] : [])
 
