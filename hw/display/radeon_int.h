@@ -256,8 +256,13 @@ typedef struct RadeonTCLState {
     /* the R100 fog table and its write index (FOG_TABLE_INDEX) */
     uint8_t fog_table[256];
     uint8_t fog_index;
-    /* the index buffer of 3D_INDX_BUFFER (R100 and R200) */
-    uint32_t ib_addr;
+    /*
+     * An indexed draw (3D_DRAW_INDX, 3D_DRAW_INDX_2) without indices,
+     * which waits for 3D_INDX_BUFFER to fetch them from memory
+     */
+    bool indx_pending;
+    uint32_t indx_fmt;
+    uint32_t indx_vf;
 } RadeonTCLState;
 
 struct RadeonState {

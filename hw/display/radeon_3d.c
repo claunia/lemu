@@ -65,6 +65,9 @@
 #define R3D_PP_TEX_SIZE(n)      (0x1d04 + (n) * 8)
 #define R3D_PP_TEX_PITCH(n)     (0x1d08 + (n) * 8)
 #define R3D_PP_BORDER_COLOR(n)  (0x1d40 + (n) * 4)
+/* faces 1 to 5 of a cube map, for texture unit n */
+#define R3D_PP_CUBIC_OFFSET(n, f) \
+    ((n) ? 0x1e00 + ((n) - 1) * 0x14 + ((f) - 1) * 4 : 0x1dd0 + ((f) - 1) * 4)
 #define R3D_STENCILREFMASK      0x1d7c
 #define R3D_ROPCNTL             0x1d80
 #define R3D_PLANEMASK           0x1d84
@@ -93,6 +96,7 @@
 #define R200_PP_TXSIZE(n)       (0x2c0c + (n) * 0x20)
 #define R200_PP_TXPITCH(n)      (0x2c10 + (n) * 0x20)
 #define R200_PP_BORDER_COLOR(n) (0x2c14 + (n) * 0x20)
+#define R200_PP_CUBIC_OFFSET(n, f) (0x2d00 + (n) * 0x18 + (f) * 4)
 #define R200_PP_TXOFFSET(n)     (0x2d00 + (n) * 0x18)
 #define R200_PP_TFACTOR(n)      (0x2ee0 + (n) * 4)
 #define R200_PP_TXCBLEND(n)     (0x2f00 + (n) * 0x10)
@@ -211,6 +215,7 @@
 #define TXF_NON_POWER2          BIT(7)
 #define TXF_WIDTH_LOG2(f)       (((f) >> 8) & 0xf)
 #define TXF_HEIGHT_LOG2(f)      (((f) >> 12) & 0xf)
+#define TXF_CUBIC_MAP           BIT(30)
 
 /* PP_TXFILTER */
 #define TXFL_MAG_LINEAR         BIT(0)
@@ -222,8 +227,8 @@
 #define TXFL_BORDER_D3D         BIT(31)
 
 #define ATI_3D_MAX_VERTS        0x4000
-#define ATI_3D_UNITS            6       /* R200; the R100 uses two */
-#define R100_UNITS              2
+#define ATI_3D_UNITS            6       /* R200; the R100 has three */
+#define R100_UNITS              3
 #define ATI_TEX_LEVELS          12
 
 /*
@@ -269,6 +274,11 @@ typedef struct ATITexture {
     float border[4];
     bool nonparam;
     int route;                  /* the texture coordinates it uses */
+    /* a cube map: the six faces (+x, -x, +y, -y, +z, -z), face 0 as data */
+    bool cube;
+    const uint8_t *face[6];
+    uint8_t *face_copy[6];
+    int face_xm[6];
 } ATITexture;
 
 typedef struct ATI3DCtx {
@@ -860,6 +870,32 @@ static int radeon_tex_bypp(int fmt)
     }
 }
 
+/*
+ * The size bytes of a texture at addr: in video memory they are read in
+ * place, others are copied (and freed by radeon_3d_finish).
+ */
+static bool radeon_tex_map(RadeonState *s, uint32_t addr, uint32_t size,
+                           const uint8_t **data, uint8_t **copy, int *xm)
+{
+    uint32_t start;
+
+    if (radeon_gpu_vram_offset(s, addr, &start) &&
+        start + size <= s->vga.vram_size) {
+        *data = s->vga.vram_ptr + start;
+        *xm = radeon_vram_xm(s, start);
+        *copy = NULL;
+        return true;
+    }
+    *copy = g_try_malloc(size);
+    if (!*copy) {
+        return false;
+    }
+    radeon_gpu_rw(s, addr, *copy, size, false);
+    *data = *copy;
+    *xm = 0;
+    return true;
+}
+
 /* the texture registers have the same layout on R100 and R200 */
 static bool radeon_tex_setup(ATI3DCtx *c, int n)
 {
@@ -872,7 +908,6 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
                                        R3D_PP_TXOFFSET(n));
     uint32_t addr = offset & ~0x1f;
     uint32_t size = 0;
-    uint32_t start;
     int i, max;
 
     t->fmt = TXF_FORMAT(fmt);
@@ -950,25 +985,30 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     t->nonparam = c->r200 ? !!(r3d(s, R200_SE_VTE_CNTL) & R200_VTX_ST_DENORM) :
                             !!(c->coord_fmt & BIT(8 + n));
 
-    /* textures in video memory are read in place, others are copied */
-    if (radeon_gpu_vram_offset(s, addr, &start) &&
-        start + size <= s->vga.vram_size) {
-        t->data = s->vga.vram_ptr + start;
-        t->xm = radeon_vram_xm(s, start);
-        t->copy = NULL;
-        t->enabled = true;
-        trace_radeon_3d_texture(n, offset, fmt, filter, t->xm);
-        return true;
-    }
-    t->copy = g_try_malloc(size);
-    if (!t->copy) {
+    if (!radeon_tex_map(s, addr, size, &t->data, &t->copy, &t->xm)) {
         return false;
     }
-    radeon_gpu_rw(s, addr, t->copy, size, false);
-    t->data = t->copy;
-    t->xm = 0;
+    trace_radeon_3d_texture(n, offset, fmt, filter, t->copy ? -1 : t->xm);
+    /*
+     * A cube map: TXOFFSET has face 0, PP_CUBIC_OFFSET the other five,
+     * all the size of face 0. The direction is in s, t and q.
+     */
+    t->cube = fmt & TXF_CUBIC_MAP;
+    if (t->cube) {
+        t->face[0] = t->data;
+        t->face_xm[0] = t->xm;
+        for (i = 1; i < 6; i++) {
+            uint32_t fo = r3d(s, c->r200 ? R200_PP_CUBIC_OFFSET(n, i) :
+                                           R3D_PP_CUBIC_OFFSET(n, i));
+
+            if (!radeon_tex_map(s, fo & ~0x1f, size, &t->face[i],
+                                &t->face_copy[i], &t->face_xm[i])) {
+                t->face[i] = t->data;
+                t->face_xm[i] = t->xm;
+            }
+        }
+    }
     t->enabled = true;
-    trace_radeon_3d_texture(n, offset, fmt, filter, -1);
     return true;
 }
 
@@ -999,7 +1039,7 @@ static void radeon_comb_arg_color(int arg, const float cur[4],
     case 9:
         src = tf;
         break;
-    case 10 ... 13:
+    case 10 ... 15:
         src = tx[(arg - 10) / 2];
         break;
     default:
@@ -1029,8 +1069,7 @@ static float radeon_comb_arg_alpha(int arg, const float cur[4],
         return spec[3];
     case 4:
         return tf[3];
-    case 5:
-    case 6:
+    case 5 ... 7:
         return tx[arg - 5][3];
     default:
         return 0.0f;
@@ -1501,8 +1540,60 @@ typedef struct ATIFrag {
     float c[4];
     float spec[4];
     float tc[ATI_3D_UNITS][2];
+    float str[ATI_3D_UNITS][3]; /* s, t and r(q) as they are, for cube maps */
     float lod[ATI_3D_UNITS];
 } ATIFrag;
+
+/*
+ * Cube maps: the face a direction points to, the one of its largest
+ * component (+x, -x, +y, -y, +z, -z), and where on the face, from 0 to 1,
+ * as OpenGL has them.
+ */
+static int radeon_cube_face(const float d[3])
+{
+    float ax = fabsf(d[0]), ay = fabsf(d[1]), az = fabsf(d[2]);
+
+    if (ax >= ay && ax >= az) {
+        return d[0] >= 0 ? 0 : 1;
+    }
+    if (ay >= az) {
+        return d[1] >= 0 ? 2 : 3;
+    }
+    return d[2] >= 0 ? 4 : 5;
+}
+
+static void radeon_cube_uv(int face, const float d[3], float *u, float *v)
+{
+    float sc, tc, ma;
+
+    switch (face) {
+    case 0:
+        sc = -d[2]; tc = -d[1]; ma = d[0];
+        break;
+    case 1:
+        sc = d[2]; tc = -d[1]; ma = d[0];
+        break;
+    case 2:
+        sc = d[0]; tc = d[2]; ma = d[1];
+        break;
+    case 3:
+        sc = d[0]; tc = -d[2]; ma = d[1];
+        break;
+    case 4:
+        sc = d[0]; tc = -d[1]; ma = d[2];
+        break;
+    default:
+        sc = -d[0]; tc = -d[1]; ma = d[2];
+        break;
+    }
+    ma = fabsf(ma);
+    if (!ma) {
+        *u = *v = 0.5f;
+        return;
+    }
+    *u = (sc / ma + 1.0f) * 0.5f;
+    *v = (tc / ma + 1.0f) * 0.5f;
+}
 
 /*
  * The R100's fog table (FOG_TABLE_INDEX and _DATA): 256 factors over the
@@ -1529,7 +1620,20 @@ static void radeon_shade(ATI3DCtx *c, int x, int y, ATIFrag *f)
 
     memcpy(cur, f->c, sizeof(cur));
     for (n = 0; n < c->units; n++) {
-        if (c->tex[n].enabled) {
+        if (c->tex[n].enabled && c->tex[n].cube) {
+            const ATITexture *t = &c->tex[n];
+            int r = t->route, face = radeon_cube_face(f->str[r]);
+            ATITexture ft = *t;
+            float u, v;
+
+            radeon_cube_uv(face, f->str[r], &u, &v);
+            ft.data = t->face[face];
+            ft.xm = t->face_xm[face];
+            ft.nonparam = false;
+            /* the faces meet at their edges */
+            ft.clamp_s = ft.clamp_t = 2;
+            radeon_tex_sample(&ft, u, v, f->lod[r] + t->lod_bias, tx[n]);
+        } else if (c->tex[n].enabled) {
             int r = c->tex[n].route;
 
             radeon_tex_sample(&c->tex[n], f->tc[r][0], f->tc[r][1],
@@ -1718,9 +1822,34 @@ static void radeon_frag_eval(ATI3DCtx *c, const ATISetup *st, float px,
         iq = lq ? 1.0f / lq : 0.0f;
         f->tc[r][0] = ls * iq;
         f->tc[r][1] = lt * iq;
+        if (t->cube) {
+            /* the direction; 1/w, the same for the three, makes no odds */
+            f->str[r][0] = ls * iw;
+            f->str[r][1] = lt * iw;
+            f->str[r][2] = lq * iw;
+        }
         if (t->levels <= 1 && t->mag_linear == radeon_min_linear(t->min)) {
             /* one level and one filter: no level of detail needed */
             f->lod[r] = -INFINITY;
+            continue;
+        }
+        if (t->cube) {
+            /* on the face of this pixel, to the next pixels */
+            float d[3] = { ls, lt, lq };
+            float ddx[3] = { ls + ps->dx, lt + pt->dx, lq + pq->dx };
+            float ddy[3] = { ls + ps->dy, lt + pt->dy, lq + pq->dy };
+            int face = radeon_cube_face(d);
+            float u0, v0, u1, v1, u2, v2;
+
+            radeon_cube_uv(face, d, &u0, &v0);
+            radeon_cube_uv(face, ddx, &u1, &v1);
+            radeon_cube_uv(face, ddy, &u2, &v2);
+            sx = (u1 - u0) * t->w;
+            tx_ = (v1 - v0) * t->h;
+            sy = (u2 - u0) * t->w;
+            ty = (v2 - v0) * t->h;
+            f->lod[r] = 0.5f * log2f(MAX(MAX(sx * sx + tx_ * tx_,
+                                             sy * sy + ty * ty), 1e-12f));
             continue;
         }
         /*
@@ -1854,6 +1983,7 @@ static void radeon_vertex_frag(ATI3DCtx *c, const ATIVertex *v, ATIFrag *f)
 
         f->tc[n][0] = v->tc[n][0] / q;
         f->tc[n][1] = v->tc[n][1] / q;
+        memcpy(f->str[n], v->tc[n], sizeof(f->str[n]));
         /* no gradients: the mag filter */
         f->lod[n] = -INFINITY;
     }
@@ -1911,6 +2041,9 @@ static void radeon_line(ATI3DCtx *c, const ATIVertex *v0, const ATIVertex *v1)
         for (n = 0; n < ATI_3D_UNITS; n++) {
             f.tc[n][0] = f0.tc[n][0] + (f1.tc[n][0] - f0.tc[n][0]) * t;
             f.tc[n][1] = f0.tc[n][1] + (f1.tc[n][1] - f0.tc[n][1]) * t;
+            for (k = 0; k < 3; k++) {
+                f.str[n][k] = f0.str[n][k] + (f1.str[n][k] - f0.str[n][k]) * t;
+            }
             f.lod[n] = -INFINITY;
         }
         radeon_shade(c, x, y, &f);
@@ -2488,10 +2621,13 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
 
 static void radeon_3d_finish(ATI3DCtx *c)
 {
-    int n;
+    int n, i;
 
     for (n = 0; n < ATI_3D_UNITS; n++) {
         g_free(c->tex[n].copy);
+        for (i = 0; i < 6; i++) {
+            g_free(c->tex[n].face_copy[i]);
+        }
     }
     if (c->dirty_lo < c->dirty_hi) {
         memory_region_set_dirty(&c->s->vga.vram, c->dirty_lo,
@@ -3704,6 +3840,47 @@ static void r100_tcl_draw(RadeonState *s, uint32_t fmt, uint32_t vf,
     radeon_3d_finish(&c);
 }
 
+/*
+ * An indexed draw that brings no indices takes them from the index buffer
+ * of the 3D_INDX_BUFFER that follows it, which writes them to the index
+ * port: as Mesa's r200 driver draws its elements.
+ */
+static void radeon_indx_wait(RadeonState *s, uint32_t fmt, uint32_t vf)
+{
+    s->tcl.indx_pending = true;
+    s->tcl.indx_fmt = fmt;
+    s->tcl.indx_vf = vf;
+}
+
+static void radeon_indx_buffer(RadeonState *s, uint32_t addr, uint32_t n)
+{
+    RadeonTCLState *t = &s->tcl;
+    uint32_t *buf, start, i;
+    int xm = 0;
+
+    if (!t->indx_pending) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "radeon_3d: index buffer without an indexed draw\n");
+        return;
+    }
+    t->indx_pending = false;
+    n = MIN(n, ATI_3D_MAX_VERTS);
+    if (!n) {
+        return;
+    }
+    buf = g_new(uint32_t, n);
+    radeon_gpu_rw(s, addr, buf, n * 4, false);
+    /* a buffer in video memory is stored as the CPU sees it */
+    if (radeon_gpu_vram_offset(s, addr, &start)) {
+        xm = radeon_vram_xm(s, start);
+    }
+    for (i = 0; i < n; i++) {
+        buf[i] = radeon_ld((const uint8_t *)buf, i * 4, 4, xm);
+    }
+    radeon_draw_aos(s, t->indx_fmt, t->indx_vf, buf, n);
+    g_free(buf);
+}
+
 void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
 {
     switch (op) {
@@ -3727,8 +3904,15 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
         }
         break;
     case 0x2a: /* 3D_DRAW_INDX on the R100: format, VF_CNTL, indices */
-        if (n >= 2 && !radeon_is_r200(s)) {
+        if (n == 2 && !radeon_is_r200(s)) {
+            radeon_indx_wait(s, d[0], d[1]);
+        } else if (n > 2 && !radeon_is_r200(s)) {
             radeon_draw_aos(s, d[0], d[1], d + 2, n - 2);
+        }
+        break;
+    case 0x33: /* 3D_INDX_BUFFER: the port, address and dwords of indices */
+        if (n >= 3) {
+            radeon_indx_buffer(s, d[1], d[2]);
         }
         break;
     case 0x34: /* 3D_DRAW_VBUF_2: VF_CNTL */
@@ -3737,7 +3921,9 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
         }
         break;
     case 0x36: /* 3D_DRAW_INDX_2: VF_CNTL, then the indices */
-        if (n >= 1) {
+        if (n == 1) {
+            radeon_indx_wait(s, 0, d[0]);
+        } else if (n > 1) {
             radeon_draw_aos(s, 0, d[0], d + 1, n - 1);
         }
         break;
