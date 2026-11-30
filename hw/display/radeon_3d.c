@@ -361,8 +361,12 @@ static inline float clampf(float v)
     return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 }
 
-/* n / 255.0f for a byte n, looked up: the same value, faster */
+/*
+ * n / 255.0f for a byte n, and the bytes of 5, 6, 3 and 2 bit fields
+ * (n * 255 / 31 and so on), looked up: the same values, faster
+ */
 static float u8_to_float[256];
+static uint8_t x5_to_8[32], x6_to_8[64], x3_to_8[8];
 
 static void __attribute__((constructor)) radeon_3d_init_tables(void)
 {
@@ -370,6 +374,15 @@ static void __attribute__((constructor)) radeon_3d_init_tables(void)
 
     for (i = 0; i < 256; i++) {
         u8_to_float[i] = i / 255.0f;
+    }
+    for (i = 0; i < 64; i++) {
+        x6_to_8[i] = i * 255 / 63;
+    }
+    for (i = 0; i < 32; i++) {
+        x5_to_8[i] = i * 255 / 31;
+    }
+    for (i = 0; i < 8; i++) {
+        x3_to_8[i] = i * 255 / 7;
     }
 }
 
@@ -437,8 +450,9 @@ static inline uint32_t radeon_swap(uint32_t v, int bypp, int swap)
     }
 }
 
-static inline void radeon_texel_decode(const ATITexture *t, uint32_t v,
-                                       float out[4])
+static inline QEMU_ALWAYS_INLINE void radeon_texel_decode(const ATITexture *t,
+                                                          uint32_t v,
+                                                          float out[4])
 {
     int a = 255, r, g, b;
 
@@ -457,22 +471,22 @@ static inline void radeon_texel_decode(const ATITexture *t, uint32_t v,
         }
         break;
     case 2: /* RGB332 */
-        r = ((v >> 5) & 7) * 255 / 7;
-        g = ((v >> 2) & 7) * 255 / 7;
+        r = x3_to_8[(v >> 5) & 7];
+        g = x3_to_8[(v >> 2) & 7];
         b = (v & 3) * 255 / 3;
         break;
     case 3: /* ARGB1555 */
-        r = ((v >> 10) & 0x1f) * 255 / 31;
-        g = ((v >> 5) & 0x1f) * 255 / 31;
-        b = (v & 0x1f) * 255 / 31;
+        r = x5_to_8[(v >> 10) & 0x1f];
+        g = x5_to_8[(v >> 5) & 0x1f];
+        b = x5_to_8[v & 0x1f];
         if (t->alpha_in_map) {
             a = v & 0x8000 ? 255 : 0;
         }
         break;
     case 4: /* RGB565 */
-        r = ((v >> 11) & 0x1f) * 255 / 31;
-        g = ((v >> 5) & 0x3f) * 255 / 63;
-        b = (v & 0x1f) * 255 / 31;
+        r = x5_to_8[(v >> 11) & 0x1f];
+        g = x6_to_8[(v >> 5) & 0x3f];
+        b = x5_to_8[v & 0x1f];
         break;
     case 5: /* ARGB4444 */
         r = ((v >> 8) & 0xf) * 17;
@@ -522,8 +536,10 @@ typedef struct RadeonTexAxis {
     float frac;
 } RadeonTexAxis;
 
-static inline void radeon_tex_axis(float coord, int size, int mode, bool d3d,
-                            bool linear, RadeonTexAxis *ax)
+static inline QEMU_ALWAYS_INLINE void radeon_tex_axis(float coord, int size,
+                                                      int mode, bool d3d,
+                                                      bool linear,
+                                                      RadeonTexAxis *ax)
 {
     bool use_border = false;
     float sample;
@@ -575,7 +591,8 @@ static inline void radeon_tex_axis(float coord, int size, int mode, bool d3d,
         /* GL nearest sampling takes the last texel at the very edge */
         sample = size - 1;
     }
-    ax->texel[0] = (int)floorf(sample);
+    /* (int)floorf(sample), for a sample well within an int */
+    ax->texel[0] = (int)sample - (sample < (float)(int)sample);
     ax->texel[1] = ax->texel[0] + 1;
     ax->frac = sample - ax->texel[0];
     for (i = 0; i < 2; i++) {
@@ -583,6 +600,11 @@ static inline void radeon_tex_axis(float coord, int size, int mode, bool d3d,
 
         ax->border[i] = false;
         if (mode == 0) {
+            if (!(size & (size - 1))) {
+                /* the same as below for a power of two, without a divide */
+                ax->texel[i] = x & (size - 1);
+                continue;
+            }
             x %= size;
             ax->texel[i] = x < 0 ? x + size : x;
         } else {
@@ -613,7 +635,8 @@ static bool radeon_3d_tiling(RadeonState *s)
  * (ATI's Windows 98 OpenGL driver uploads 16 bit textures tiled with it);
  * base, the buffer's offset, gives the bank of the first tile.
  */
-static inline uint32_t radeon_3d_tile_offset(uint32_t base, int tile,
+static inline QEMU_ALWAYS_INLINE uint32_t radeon_3d_tile_offset(uint32_t base,
+                                                                int tile,
                                       uint32_t pitch, int x, int y, int bypp)
 {
     int micro = (tile >> 1) & 3;
@@ -738,8 +761,9 @@ static void radeon_dxt_texel(const ATITexture *t, const ATITexLevel *l,
 }
 
 /* texel x, y of a level, both in the level */
-static inline void radeon_tex_fetch(const ATITexture *t, int level, int x,
-                                    int y, float out[4])
+static inline QEMU_ALWAYS_INLINE void radeon_tex_fetch(const ATITexture *t,
+                                                       int level, int x,
+                                                       int y, float out[4])
 {
     const ATITexLevel *l = &t->lvl[level];
     uint32_t v;
@@ -1965,14 +1989,22 @@ static void radeon_frag_eval(ATI3DCtx *c, const ATISetup *st, float px,
         sv = t->nonparam ? 1.0f : t->h;
         qx = lq + pq->dx;
         qy = lq + pq->dy;
-        if (!qx || !qy || !lq) {
-            f->lod[r] = INFINITY;
-            continue;
+        if (qx && qy) {
+            sx = ((ls + ps->dx) / qx - ls * iq) * su;
+            tx_ = ((lt + pt->dx) / qx - lt * iq) * sv;
+            sy = ((ls + ps->dy) / qy - ls * iq) * su;
+            ty = ((lt + pt->dy) / qy - lt * iq) * sv;
+        } else {
+            /*
+             * q goes through 0 on the way to the next pixel: the
+             * derivative here, d(s/q)/dx = (ds/dx q - s dq/dx) / q^2 (with
+             * no q at all, no gradient: the mag filter)
+             */
+            sx = (ps->dx * lq - ls * pq->dx) * iq * iq * su;
+            tx_ = (pt->dx * lq - lt * pq->dx) * iq * iq * sv;
+            sy = (ps->dy * lq - ls * pq->dy) * iq * iq * su;
+            ty = (pt->dy * lq - lt * pq->dy) * iq * iq * sv;
         }
-        sx = ((ls + ps->dx) / qx - ls * iq) * su;
-        tx_ = ((lt + pt->dx) / qx - lt * iq) * sv;
-        sy = ((ls + ps->dy) / qy - ls * iq) * su;
-        ty = ((lt + pt->dy) / qy - lt * iq) * sv;
         f->lod[r] = 0.5f * log2f(MAX(MAX(sx * sx + tx_ * tx_,
                                          sy * sy + ty * ty), 1e-12f));
     }
@@ -2046,6 +2078,7 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
     float idet;
     int x0, y0, x1, y1, x, y, i;
     bool tl0, tl1, tl2, cw, front, early_z;
+    float k0, k1, k2, e0, e1, e2;
 
     if (area == 0.0f || !isfinite(area)) {
         return;
@@ -2092,6 +2125,9 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
     tl2 = radeon_top_left(a, b);
 
     early_z = c->z_test && !c->stencil && !(c->pp_cntl & PP_ALPHA_TEST_ENABLE);
+    e0 = cc->y - b->y;
+    e1 = a->y - cc->y;
+    e2 = b->y - a->y;
     for (y = y0; y <= y1; y++) {
         float py = y + off;
         int xs = x0, xe = x1;
@@ -2105,11 +2141,15 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
             !radeon_span(a, b, py, off, &xs, &xe)) {
             continue;
         }
+        /* radeon_edge(), its part that the row decides worked out once */
+        k0 = (cc->x - b->x) * (py - b->y);
+        k1 = (a->x - cc->x) * (py - cc->y);
+        k2 = (b->x - a->x) * (py - a->y);
         for (x = xs; x <= xe; x++) {
             float px = x + off;
-            float w0 = radeon_edge(b, cc, px, py);
-            float w1 = radeon_edge(cc, a, px, py);
-            float w2 = radeon_edge(a, b, px, py);
+            float w0 = k0 - e0 * (px - b->x);
+            float w1 = k1 - e1 * (px - cc->x);
+            float w2 = k2 - e2 * (px - a->x);
             ATIFrag f;
 
             if (w0 < 0 || w1 < 0 || w2 < 0 ||
