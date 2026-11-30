@@ -7219,7 +7219,8 @@ static void ati_rv100_3d_live_migration(void)
         TILED_COLOR_OFFSET = 0x0000c000,
         PARTIAL_DEPTH_OFFSET = 0x00010000,
         SPARSE_COLOR_OFFSET = 0x00020000,
-        TILED_PIXEL_OFFSET = 272,
+        /* (4, 2): radeon keeps tiled colour buffers linear */
+        TILED_PIXEL_OFFSET = 528,
         SPARSE_PITCH = 2048,
         SPARSE_POINTS = 40,
         GART_BASE = 0x00100000,
@@ -7927,7 +7928,12 @@ static void ati_rv100_fixed_function(void)
     g_assert_cmphex(qtest_readl(qts, color_base +
                                 (2 * WIDTH + 50) * 4), ==, 0xffff00ff);
 
-    /* An 8x2 ARGB texture maps texel x=4 to the second 32-byte microtile. */
+    /*
+     * radeon keeps tiled colour buffers and textures linear, as its display,
+     * 2D engine and apertures do not untile yet (MorphOS tiles its screen):
+     * the tiled layouts of ati-vga are checked as linear ones.
+     */
+    /* An 8x2 ARGB texture with MICRO_TILE_X2: texel x=4 is at byte 16. */
     qtest_writel(qts, color_base + MICRO_OFFSET + 16, 0xffff0000);
     qtest_writel(qts, color_base + MICRO_OFFSET + 32, 0xff00ff00);
     qtest_writel(qts, mmio + R100_SE_COORD_FMT,
@@ -7945,9 +7951,9 @@ static void ati_rv100_fixed_function(void)
                              R100_VF_POINT_LIST, microtiled,
                              ARRAY_SIZE(microtiled), 1);
     g_assert_cmphex(qtest_readl(qts, color_base +
-                                (2 * WIDTH + 60) * 4), ==, 0xff00ff00);
+                                (2 * WIDTH + 60) * 4), ==, 0xffff0000);
 
-    /* RB3D macro tiling swizzles (4, 2) away from its linear address. */
+    /* With COLOR_TILE_ENABLE, (4, 2) stays at its linear address. */
     qtest_writel(qts, color_base + TILED_COLOR_OFFSET + 528, 0x11223344);
     qtest_writel(qts, mmio + R100_PP_CNTL, 0);
     qtest_writel(qts, mmio + R100_RB3D_COLOROFFSET, TILED_COLOR_OFFSET);
@@ -7957,9 +7963,9 @@ static void ati_rv100_fixed_function(void)
                              R100_VF_POINT_LIST, tiled_target,
                              ARRAY_SIZE(tiled_target), 1);
     g_assert_cmphex(qtest_readl(qts, color_base +
-                                TILED_COLOR_OFFSET + 272), ==, 0xffff0000);
+                                TILED_COLOR_OFFSET + 272), ==, 0);
     g_assert_cmphex(qtest_readl(qts, color_base +
-                                TILED_COLOR_OFFSET + 528), ==, 0x11223344);
+                                TILED_COLOR_OFFSET + 528), ==, 0xffff0000);
 
     /* Linear filtering at the four-texel center averages all four colors. */
     qtest_writel(qts, color_base + FILTER_OFFSET, 0xffff0000);
@@ -7988,7 +7994,7 @@ static void ati_rv100_fixed_function(void)
     g_assert_cmphex(qtest_readl(qts, color_base +
                                 (10 * WIDTH + 58) * 4), ==, 0xff808080);
 
-    /* A macro-tiled texture uses its swizzled, not linear, texel address. */
+    /* A texture with MACRO_TILE: texel (4, 2) at its linear address. */
     qtest_writel(qts, color_base + MACRO_TEXTURE_OFFSET + 272, 0xff00ff00);
     qtest_writel(qts, color_base + MACRO_TEXTURE_OFFSET + 528, 0xffff0000);
     qtest_writel(qts, mmio + R100_PP_TXFILTER_0, 0);
@@ -8004,7 +8010,7 @@ static void ati_rv100_fixed_function(void)
                              R100_VF_POINT_LIST, macro_texture,
                              ARRAY_SIZE(macro_texture), 1);
     g_assert_cmphex(qtest_readl(qts, color_base +
-                                (12 * WIDTH + 56) * 4), ==, 0xff00ff00);
+                                (12 * WIDTH + 56) * 4), ==, 0xffff0000);
 
     /* Linear POT texture rows retain the R100 32-byte pitch alignment. */
     qtest_writel(qts, color_base + POT_TEXTURE_OFFSET + 16, 0xffff0000);
