@@ -288,6 +288,7 @@ struct RadeonState {
     uint32_t crtc_offset_active;
     uint32_t crtc_pitch_active;
     int64_t crtc_frame_start_ns;
+    int64_t crtc_frame_elapsed_ns;  /* into the frame, for migration */
     uint32_t crtc_event_line;
     uint32_t crtc_frame;
     uint16_t crtc_vline;
@@ -335,5 +336,7 @@ void radeon_2d_reset(RadeonState *s);
 void radeon_host_data_write(RadeonState *s, uint32_t data, bool last);
 void radeon_host_data_finish(RadeonState *s);
 extern const VMStateDescription vmstate_radeon_2d;
+extern const VMStateDescription vmstate_radeon_cp;
+extern const VMStateDescription vmstate_radeon_tcl;
 
 #endif /* RADEON_INT_H */

@@ -36,6 +36,7 @@
 #include "qemu/osdep.h"
 #include <math.h>
 #include "qemu/log.h"
+#include "migration/vmstate.h"
 #include "radeon_int.h"
 #include "radeon_regs.h"
 #include "trace.h"
@@ -2321,6 +2322,53 @@ void radeon_tcl_write(RadeonState *s, uint32_t addr, uint32_t val)
         break;
     }
 }
+
+static const VMStateDescription vmstate_radeon_aos = {
+    .name = "radeon/aos",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(addr, RadeonAos),
+        VMSTATE_UINT8(size, RadeonAos),
+        VMSTATE_UINT8(stride, RadeonAos),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static int radeon_tcl_post_load(void *opaque, int version_id)
+{
+    RadeonState *s = opaque;
+
+    return s->tcl.naos < 0 || s->tcl.naos > ATI_AOS_MAX ? -EINVAL : 0;
+}
+
+/*
+ * The memory of the TCL engine and its write ports, a subsection of the
+ * device's. The floats go as their bits, so hosts of either byte order
+ * agree.
+ */
+const VMStateDescription vmstate_radeon_tcl = {
+    .name = "radeon/tcl",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = radeon_tcl_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_2DARRAY(tcl.vec, RadeonState, ATI_TCL_VECTORS, 4, 0,
+                        vmstate_info_uint32, float),
+        VMSTATE_ARRAY(tcl.scl, RadeonState, ATI_TCL_SCALARS, 0,
+                      vmstate_info_uint32, float),
+        VMSTATE_UINT32(tcl.vec_idx, RadeonState),
+        VMSTATE_UINT32(tcl.vec_stride, RadeonState),
+        VMSTATE_UINT32(tcl.vec_dw, RadeonState),
+        VMSTATE_UINT32(tcl.vec_dwords, RadeonState),
+        VMSTATE_UINT32(tcl.scl_idx, RadeonState),
+        VMSTATE_UINT32(tcl.scl_stride, RadeonState),
+        VMSTATE_STRUCT_ARRAY(tcl.aos, RadeonState, ATI_AOS_MAX, 0,
+                             vmstate_radeon_aos, RadeonAos),
+        VMSTATE_INT32(tcl.naos, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
 
 /* a vertex as it goes into the TCL */
 typedef struct R200TclIn {

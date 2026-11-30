@@ -2900,14 +2900,211 @@ static const Property radeon_vga_properties[] = {
     DEFINE_EDID_PROPERTIES(RadeonState, i2cddc.edid_info),
 };
 
+/* Migration */
+
+/* the registers that are only stored, a fixed array behind a pointer */
+#define VMSTATE_RADEON_MMREGS(_f, _s) {                                \
+    .name       = (stringify(_f)),                                     \
+    .num        = ATI_R100_MMIO_SIZE / 4,                              \
+    .info       = &vmstate_info_uint32,                                \
+    .size       = sizeof(uint32_t),                                    \
+    .flags      = VMS_ARRAY | VMS_POINTER,                             \
+    .offset     = vmstate_offset_pointer(_s, _f, uint32_t),            \
+}
+
 /*
- * Other parts of the chip add their state as subsections. The frame buffer
- * goes with the RAM.
+ * The display's registers, the registers that are only stored (the
+ * surfaces among them) and the order the visible buffer is kept in. The
+ * video memory goes with the RAM as it is, already in the order of each
+ * part's swap, so nothing is reordered when it comes back.
+ */
+static const VMStateDescription vmstate_radeon_regs = {
+    .name = "radeon/regs",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(regs.mm_index, RadeonState),
+        VMSTATE_UINT32(regs.clock_cntl_index, RadeonState),
+        VMSTATE_UINT32_ARRAY(regs.pll, RadeonState, 64),
+        VMSTATE_UINT32_ARRAY(regs.bios_scratch, RadeonState, 8),
+        VMSTATE_UINT32(regs.gen_int_cntl, RadeonState),
+        VMSTATE_UINT32(regs.gen_int_status, RadeonState),
+        VMSTATE_UINT32(regs.crtc_gen_cntl, RadeonState),
+        VMSTATE_UINT32(regs.crtc_ext_cntl, RadeonState),
+        VMSTATE_UINT32(regs.dac_cntl, RadeonState),
+        VMSTATE_UINT32(regs.dac_ext_cntl, RadeonState),
+        VMSTATE_UINT32(regs.dac_macro_cntl, RadeonState),
+        VMSTATE_UINT32(regs.gpio_vga_ddc, RadeonState),
+        VMSTATE_UINT32(regs.gpio_dvi_ddc, RadeonState),
+        VMSTATE_UINT32(regs.gpio_monid, RadeonState),
+        VMSTATE_UINT32(regs.config_cntl, RadeonState),
+        VMSTATE_UINT32(regs.surface_cntl, RadeonState),
+        VMSTATE_UINT32_ARRAY(regs.palette, RadeonState, 256),
+        VMSTATE_UINT32(regs.crtc_h_total_disp, RadeonState),
+        VMSTATE_UINT32(regs.crtc_h_sync_strt_wid, RadeonState),
+        VMSTATE_UINT32(regs.crtc_v_total_disp, RadeonState),
+        VMSTATE_UINT32(regs.crtc_v_sync_strt_wid, RadeonState),
+        VMSTATE_UINT32(regs.crtc_offset, RadeonState),
+        VMSTATE_UINT32(regs.crtc_offset_cntl, RadeonState),
+        VMSTATE_UINT32(regs.crtc_pitch, RadeonState),
+        VMSTATE_UINT32(regs.cur_offset, RadeonState),
+        VMSTATE_UINT32(regs.cur_hv_pos, RadeonState),
+        VMSTATE_UINT32(regs.cur_hv_offs, RadeonState),
+        VMSTATE_UINT32(regs.cur_color0, RadeonState),
+        VMSTATE_UINT32(regs.cur_color1, RadeonState),
+        VMSTATE_RADEON_MMREGS(mmregs, RadeonState),
+        VMSTATE_BOOL(vis_pin, RadeonState),
+        VMSTATE_UINT32(vis_lo, RadeonState),
+        VMSTATE_UINT32(vis_hi, RadeonState),
+        VMSTATE_INT32(vis_xm, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/*
+ * Where the CRTC is: the dividers and the offset and pitch in use, how far
+ * into its frame it is and the next line the frame timer stops at, and the
+ * cursor that the screen shows (with the cursor locked, the one from
+ * before the lock).
+ */
+static const VMStateDescription vmstate_radeon_crtc = {
+    .name = "radeon/crtc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(pll_active, RadeonState, 5),
+        VMSTATE_UINT32(crtc_offset_active, RadeonState),
+        VMSTATE_UINT32(crtc_pitch_active, RadeonState),
+        VMSTATE_INT64(crtc_frame_elapsed_ns, RadeonState),
+        VMSTATE_UINT32(crtc_event_line, RadeonState),
+        VMSTATE_UINT32(crtc_frame, RadeonState),
+        VMSTATE_UINT16(crtc_vline, RadeonState),
+        VMSTATE_BOOL(crtc_vblank_save, RadeonState),
+        VMSTATE_TIMER(vblank_timer, RadeonState),
+        VMSTATE_UINT16(cursor_size, RadeonState),
+        VMSTATE_UINT32(cursor_offset, RadeonState),
+        VMSTATE_UINT32(cursor_hv_offs, RadeonState),
+        VMSTATE_UINT32(vga.hw_cursor_x, RadeonState),
+        VMSTATE_UINT32(vga.hw_cursor_y, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/* the bit banged DDC: where a transfer to the monitor's EDID is */
+static const VMStateDescription vmstate_radeon_bitbang_i2c = {
+    .name = "radeon/bitbang_i2c",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_SINGLE(state, bitbang_i2c_interface, 0,
+                       vmstate_info_int32, bitbang_i2c_state),
+        VMSTATE_INT32(last_data, bitbang_i2c_interface),
+        VMSTATE_INT32(last_clock, bitbang_i2c_interface),
+        VMSTATE_INT32(device_out, bitbang_i2c_interface),
+        VMSTATE_UINT8(buffer, bitbang_i2c_interface),
+        VMSTATE_INT32(current_addr, bitbang_i2c_interface),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static const VMStateDescription vmstate_radeon_ddc = {
+    .name = "radeon/ddc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT(bbi2c, RadeonState, 0, vmstate_radeon_bitbang_i2c,
+                       bitbang_i2c_interface),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static int radeon_pre_save(void *opaque)
+{
+    RadeonState *s = opaque;
+    int64_t elapsed;
+
+    s->crtc_frame_elapsed_ns = 0;
+    if (radeon_crtc_enabled(s)) {
+        elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
+                  s->crtc_frame_start_ns;
+        if (elapsed > 0) {
+            s->crtc_frame_elapsed_ns = elapsed % radeon_crtc_frame_ns(s);
+        }
+    }
+    return 0;
+}
+
+/*
+ * After all the subsections: the frame goes on from where it was, and
+ * what the host shows (the mode, the cursor) follows the registers. The
+ * VBE registers that the CRTC set came with the VGA state, so the mode is
+ * not set again, which would reorder the visible buffer.
+ */
+static int radeon_post_load(void *opaque, int version_id)
+{
+    RadeonState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->crtc_frame & ~RADEON_CRTC_FRAME_MASK ||
+        s->crtc_frame_elapsed_ns < 0 ||
+        (uint64_t)s->crtc_frame_elapsed_ns >= radeon_crtc_frame_ns(s) ||
+        (s->cursor_size != 0 && s->cursor_size != 64) ||
+        s->vis_xm < 0 || s->vis_xm > 3 ||
+        s->bbi2c.state < STOPPED || s->bbi2c.state > SENT_NACK ||
+        s->bbi2c.last_data < 0 || s->bbi2c.last_data > 1 ||
+        s->bbi2c.last_clock < 0 || s->bbi2c.last_clock > 1 ||
+        s->bbi2c.device_out < 0 || s->bbi2c.device_out > 1 ||
+        s->bbi2c.current_addr < -1 || s->bbi2c.current_addr > UINT8_MAX) {
+        return -EINVAL;
+    }
+    s->mode = s->regs.crtc_gen_cntl & CRTC2_EXT_DISP_EN ? EXT_MODE : VGA_MODE;
+
+    if (radeon_crtc_enabled(s)) {
+        s->crtc_frame_start_ns = now - s->crtc_frame_elapsed_ns;
+        if (s->crtc_event_line > radeon_crtc_vtotal(s)) {
+            radeon_crtc_reschedule(s);
+        } else {
+            timer_mod(&s->vblank_timer, s->crtc_frame_start_ns +
+                      DIV_ROUND_UP(radeon_crtc_frame_ns(s) *
+                                   s->crtc_event_line,
+                                   radeon_crtc_vtotal(s)));
+        }
+    } else {
+        s->crtc_frame_start_ns = 0;
+        if (!timer_pending(&s->vblank_timer)) {
+            timer_mod(&s->vblank_timer, now + RADEON_FRAME_NS);
+        }
+    }
+
+    /* the host's cursor is made again */
+    s->vga.force_shadow = false;
+    if (s->cursor_guest_mode) {
+        radeon_cursor_hide_host(s);
+    } else {
+        s->cursor_host_visible = false;
+        s->cursor_hash = 0;
+        radeon_cursor_hide_host(s);
+        qemu_console_set_mouse(s->vga.con, 0, 0, false);
+    }
+    radeon_cursor_update(s);
+
+    radeon_vga_update_irq(s);
+    s->vga.graphic_mode = -1;
+    qemu_console_hw_invalidate(s->vga.con);
+    return 0;
+}
+
+/*
+ * The parts of the chip are subsections, each in the file that has the
+ * part; one that gets more state adds a subsection of its own. The frame
+ * buffer goes with the RAM.
  */
 static const VMStateDescription vmstate_radeon = {
     .name = "radeon",
     .version_id = 1,
     .minimum_version_id = 1,
+    .pre_save = radeon_pre_save,
+    .post_load = radeon_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(dev, RadeonState),
         VMSTATE_STRUCT(vga, RadeonState, 0, vmstate_vga_common,
@@ -2915,7 +3112,12 @@ static const VMStateDescription vmstate_radeon = {
         VMSTATE_END_OF_LIST()
     },
     .subsections = (const VMStateDescription * const []) {
+        &vmstate_radeon_regs,
+        &vmstate_radeon_crtc,
+        &vmstate_radeon_ddc,
         &vmstate_radeon_2d,
+        &vmstate_radeon_cp,
+        &vmstate_radeon_tcl,
         NULL
     },
 };
