@@ -168,6 +168,7 @@ radeon_3d_vertex(int x, int y, uint32_t fmt, uint32_t vf, int r, int g, int b, i
 radeon_cp_ring(uint32_t rptr, uint32_t wptr) "rptr %u wptr %u"
 radeon_cp_ib(uint32_t base, uint32_t size) "base 0x%08x size %u"
 radeon_cp_packet3(uint32_t op, uint32_t count) "op 0x%02x count %u"
+radeon_cp_packet3_data(uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4, uint32_t d5, uint32_t d6, uint32_t d7) "%08x %08x %08x %08x %08x %08x %08x %08x"
 
 # artist.c
 artist_reg_read(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 "%s -> 0x%08"PRIx64

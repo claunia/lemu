@@ -325,6 +325,7 @@ bool radeon_cp_busy(RadeonState *s);
 
 #define RADEON_GUI_IDLE_INT BIT(19)
 
+bool radeon_combios_install(RadeonState *s, uint8_t *rom, uint64_t rom_size);
 void radeon_2d_complete(RadeonState *s);
 void radeon_2d_blt(RadeonState *s);
 void radeon_2d_line(RadeonState *s, uint32_t end);
