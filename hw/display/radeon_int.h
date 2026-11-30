@@ -290,6 +290,9 @@ struct RadeonState {
     I2CDDCState i2cddc;
     uint64_t linear_aper_sz;
     MemoryRegion linear_aper;
+    MemoryRegion vram_view;
+    MemoryRegion aper0;
+    MemoryRegion aper1;
     MemoryRegion io;
     MemoryRegion mm;
     RadeonRegs regs;
