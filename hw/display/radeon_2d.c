@@ -255,6 +255,12 @@ static void radeon_2d_surf(RadeonState *s, RadeonSurf2D *sf, uint32_t addr,
     sf->vram = radeon_2d_vram_offset(s, addr, &sf->base);
     if (!sf->vram) {
         sf->base = addr;
+        /*
+         * Only the memory controller of the video memory tiles: ATI's Mac
+         * OS X driver uploads textures from the GART with the macro tile
+         * bit set and rows of 32 bytes.
+         */
+        tile = 0;
     }
     sf->stride = stride;
     sf->tile = tile;
