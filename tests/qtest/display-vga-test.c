@@ -8022,10 +8022,10 @@ static void ati_rv100_fixed_function(void)
     g_assert_cmphex(qtest_readl(qts, color_base +
                                 (18 * WIDTH + 54) * 4), ==, 0xff00ff00);
 
-    /* POT microtiled rows retain the same 32-byte pitch alignment. */
+    /* POT micro tiled rows: pairs of ROUND_UP(2 * width, 32) bytes (Mesa). */
     qtest_writel(qts, color_base + POT_MICRO_TEXTURE_OFFSET + 8,
                  0xffff0000);
-    qtest_writel(qts, color_base + POT_MICRO_TEXTURE_OFFSET + 64,
+    qtest_writel(qts, color_base + POT_MICRO_TEXTURE_OFFSET + 32,
                  0xff00ff00);
     qtest_writel(qts, mmio + R100_PP_TXFORMAT_0,
                  R100_TX_ARGB8888 | R100_TX_ALPHA_IN_MAP | (2U << 12));

@@ -183,6 +183,9 @@
 #define RB_STENCIL_ENABLE       BIT(7)
 #define RB_Z_ENABLE             BIT(8)
 #define RB_COLOR_FORMAT(c)      (((c) >> 10) & 0xf)
+#define R200_SEPARATE_ALPHA_ENABLE BIT(16)
+#define R200_RB3D_ABLENDCNTL    0x321c
+#define R200_RB3D_CBLENDCNTL    0x3220
 
 /* RB3D_ZSTENCILCNTL */
 #define ZS_DEPTH_FORMAT(v)      ((v) & 0xf)
@@ -287,6 +290,7 @@ typedef struct ATIVertex {
 typedef struct ATITexLevel {
     uint32_t off;               /* from the start of level 0 */
     int w, h, pitch;
+    int tile;                   /* the tiling of this level */
 } ATITexLevel;
 
 typedef struct ATITexture {
@@ -333,7 +337,8 @@ typedef struct ATI3DCtx {
     int xm;                     /* byte address swap of the frame buffer */
     int clip_x0, clip_y0, clip_x1, clip_y1;
     uint32_t rb3d_cntl;
-    uint32_t blendcntl;
+    uint32_t blendcntl;         /* the blend of the colour */
+    uint32_t ablendcntl;        /* and that of the alpha */
     uint32_t planemask;
     uint32_t rop;
     uint32_t pp_cntl;
@@ -678,7 +683,7 @@ static bool radeon_3d_tiling(RadeonState *s)
  * Where pixel x, y is, with pitch bytes from a row to the next: in rows,
  * or tiled as tile says (bits 2 to 4 of TXOFFSET: 1 macro tiled, 2 or 4
  * micro tiled; colour buffers use 1 and 2). Micro tiles are 32 bytes (4x2
- * pixels of 4 bytes, 8x2 or 4x4 of 2 bytes, 8x4 of 1 byte); macro tiles
+ * pixels of 4 bytes, 8x2 or 4x4 of 2 bytes, 16x2 of 1 byte); macro tiles
  * are 2 KB, laid out as Mesa's radeon_span.c has them, in bytes, so for
  * every pixel size as radeon_tile_offset() lays them out for the 2D engine
  * (ATI's Windows 98 OpenGL driver uploads 16 bit textures tiled with it);
@@ -722,8 +727,9 @@ static inline QEMU_ALWAYS_INLINE uint32_t radeon_3d_tile_offset(uint32_t base,
     }
     switch (bypp) {
     case 1:
-        tw = 3;
-        th = 2;
+        /* 16 bytes by 2 rows, as the 2D engine and Mesa's r200 have them */
+        tw = 4;
+        th = 1;
         break;
     case 2:
         tw = micro == 1 ? 3 : 2;
@@ -829,7 +835,7 @@ static inline QEMU_ALWAYS_INLINE void radeon_tex_fetch(const ATITexture *t,
          */
         uint32_t pair = radeon_ld(t->data, l->off +
                                   radeon_3d_tile_offset(t->tbase + l->off,
-                                                        t->tile, l->pitch,
+                                                        l->tile, l->pitch,
                                                         x & ~1, y, 2),
                                   4, t->xm);
         int yy, u, vv;
@@ -861,7 +867,7 @@ static inline QEMU_ALWAYS_INLINE void radeon_tex_fetch(const ATITexture *t,
         return;
     }
     v = radeon_ld(t->data, l->off + radeon_3d_tile_offset(t->tbase + l->off,
-                                                          t->tile, l->pitch,
+                                                          l->tile, l->pitch,
                                                           x, y, t->bypp),
                   t->bypp, t->xm);
     v = radeon_swap(v, t->bypp, t->swap);
@@ -1026,6 +1032,30 @@ static bool radeon_tex_map(RadeonState *s, uint32_t addr, uint32_t size,
     return true;
 }
 
+/*
+ * The tiling and the pitch of a mipmap level, as Mesa's r200 and radeon
+ * drivers lay the levels out (r200_texstate.c, r200_texmem.c): the chip
+ * works out where each level is on its own, so the layout must be the
+ * same. The levels follow each other with no padding to the tile rows.
+ * Macro tiling is off in a level less than 256 bytes wide, and on the
+ * R200 also in one less than 8 rows high, or 16 with micro tiling. Micro
+ * tiles are 16 bytes by 2 rows, a pair of rows ROUND_UP(2 * width, 32)
+ * bytes, so a level narrower than 32 bytes takes one tile per pair.
+ */
+static void radeon_tex_level_layout(const ATITexture *t, ATITexLevel *l,
+                                    bool r200)
+{
+    uint32_t wb = l->w * t->bypp;
+    int micro = t->tile & 6;
+
+    l->tile = micro;
+    if ((t->tile & 1) && wb >= 256 &&
+        (!r200 || l->h >= (micro ? 16 : 8))) {
+        l->tile |= 1;
+    }
+    l->pitch = micro ? ROUND_UP(2 * wb, 32) / 2 : ROUND_UP(wb, 32);
+}
+
 /* the texture registers have the same layout on R100 and R200 */
 static bool radeon_tex_setup(ATI3DCtx *c, int n)
 {
@@ -1062,6 +1092,7 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
         t->lvl[0].w = t->w;
         t->lvl[0].h = t->h;
         t->lvl[0].pitch = (pitch & 0x3fe0) + 32;
+        t->lvl[0].tile = t->tile;
         size = t->lvl[0].pitch * (t->block ? DIV_ROUND_UP(t->h, 4) :
                                   ROUND_UP(t->h, t->tile_rows));
     } else {
@@ -1085,10 +1116,12 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
             if (t->block) {
                 /* rows of 4x4 blocks */
                 l->pitch = MAX(DIV_ROUND_UP(l->w, 4) * t->block, 32);
+                l->tile = 0;
                 size += l->pitch * DIV_ROUND_UP(l->h, 4);
             } else {
-                l->pitch = ROUND_UP(l->w * t->bypp, 32);
-                size += l->pitch * ROUND_UP(l->h, t->tile_rows);
+                radeon_tex_level_layout(t, l, c->r200);
+                size += l->pitch * (l->tile & 4 ? ROUND_UP(l->h, 4) :
+                                    l->tile & 2 ? ROUND_UP(l->h, 2) : l->h);
             }
         }
     }
@@ -1111,9 +1144,16 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     if (!t->alpha_in_map) {
         t->border[3] = 1.0f;
     }
-    /* R200: SE_VTE_CNTL says texture coordinates are in texels */
-    t->nonparam = c->r200 ? !!(r3d(s, R200_SE_VTE_CNTL) & R200_VTX_ST_DENORM) :
-                            !!(c->coord_fmt & BIT(8 + n));
+    /*
+     * R200: SE_VTE_CNTL says the coordinates of rectangle (non power of
+     * two) textures are in texels; the others stay from 0 to 1. Mesa's
+     * r200 driver always sets it, and Quake III's fonts are power of two
+     * textures.
+     */
+    t->nonparam = c->r200 ?
+                  (r3d(s, R200_SE_VTE_CNTL) & R200_VTX_ST_DENORM) &&
+                  (fmt & TXF_NON_POWER2) :
+                  !!(c->coord_fmt & BIT(8 + n));
 
     if (!radeon_tex_map(s, addr, size, &t->data, &t->copy, &t->xm)) {
         return false;
@@ -1692,16 +1732,33 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
     }
     if (c->rb3d_cntl & RB_ALPHA_BLEND_ENABLE) {
         float dst[4], out[4];
-        int sf = (c->blendcntl >> 16) & 0x3f;
-        int df = (c->blendcntl >> 24) & 0x3f;
-        int fcn = (c->blendcntl >> 12) & 3;
 
         radeon_cb_unpack(c->cb_fmt, old, dst);
         for (i = 0; i < 4; i++) {
-            float a = col[i] * radeon_blend_factor(sf, col, dst, i);
-            float b = dst[i] * radeon_blend_factor(df, col, dst, i);
+            uint32_t bc = i == 3 ? c->ablendcntl : c->blendcntl;
+            float a = col[i] * radeon_blend_factor((bc >> 16) & 0x3f, col,
+                                                   dst, i);
+            float b = dst[i] * radeon_blend_factor((bc >> 24) & 0x3f, col,
+                                                   dst, i);
 
-            out[i] = fcn >= 2 ? a - b : a + b;
+            /* COMB_FCN: add, subtract, min, max, reverse subtract */
+            switch ((bc >> 12) & 7) {
+            case 0: case 1:
+                out[i] = a + b;
+                break;
+            case 2: case 3:
+                out[i] = a - b;
+                break;
+            case 4:
+                out[i] = MIN(col[i], dst[i]);
+                break;
+            case 5:
+                out[i] = MAX(col[i], dst[i]);
+                break;
+            default:
+                out[i] = b - a;
+                break;
+            }
             out[i] = clampf(out[i]);
         }
         memcpy(col, out, sizeof(out));
@@ -2844,7 +2901,18 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     if (!wh) {
         c->clip_x1 = c->clip_y1 = 0x7ff;
     }
-    c->blendcntl = r3d(s, R3D_BLENDCNTL);
+    /*
+     * The R200 blends the colour and the alpha as RB3D_CBLENDCNTL and
+     * RB3D_ABLENDCNTL say when SEPARATE_ALPHA_ENABLE is on, as Mesa's
+     * r200 driver always has it for blending; it leaves RB3D_BLENDCNTL
+     * at ONE, ZERO then.
+     */
+    if (c->r200 && (c->rb3d_cntl & R200_SEPARATE_ALPHA_ENABLE)) {
+        c->blendcntl = r3d(s, R200_RB3D_CBLENDCNTL);
+        c->ablendcntl = r3d(s, R200_RB3D_ABLENDCNTL);
+    } else {
+        c->blendcntl = c->ablendcntl = r3d(s, R3D_BLENDCNTL);
+    }
     c->planemask = r3d(s, R3D_PLANEMASK);
     c->rop = r3d(s, R3D_ROPCNTL);
     /* on the R200, 0x2cc0 is PP_CNTL too (see radeon_r200_alias) */
