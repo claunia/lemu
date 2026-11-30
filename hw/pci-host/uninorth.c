@@ -2,6 +2,7 @@
  * QEMU Uninorth PCI host (for all Mac99 and newer machines)
  *
  * Copyright (c) 2006 Fabrice Bellard
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -152,9 +153,13 @@ static void pci_unin_main_init(Object *obj)
     memory_region_init_io(&s->pci_io, OBJECT(s), &unassigned_io_ops, obj,
                           "unin-pci-isa-mmio", 0x00800000);
 
+    /*
+     * 512 MiB from 0x80000000: room for a graphics card with a 128 MiB
+     * aperture, such as a Radeon, and its registers and ROM after it.
+     */
     memory_region_init_alias(&s->pci_hole, OBJECT(s),
                              "unin-pci-hole", &s->pci_mmio,
-                             0x80000000ULL, 0x10000000ULL);
+                             0x80000000ULL, 0x20000000ULL);
 
     sysbus_init_mmio(sbd, &h->conf_mem);
     sysbus_init_mmio(sbd, &h->data_mem);
@@ -282,13 +287,14 @@ static void unin_main_pci_host_realize(PCIDevice *d, Error **errp)
 
     /*
      * Set kMacRISCPCIAddressSelect (0x48) register to indicate PCI
-     * memory space with base 0x80000000, size 0x10000000 for Apple's
-     * AppleMacRiscPCI driver
+     * memory space with base 0x80000000, size 0x20000000 for Apple's
+     * AppleMacRiscPCI driver: one bit of the top half for each 256 MiB
+     * from 0x80000000.
      */
     d->config[0x48] = 0x0;
     d->config[0x49] = 0x0;
     d->config[0x4a] = 0x0;
-    d->config[0x4b] = 0x1;
+    d->config[0x4b] = 0x3;
 }
 
 static void unin_agp_pci_host_realize(PCIDevice *d, Error **errp)
