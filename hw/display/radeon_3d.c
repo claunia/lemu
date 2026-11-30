@@ -2905,11 +2905,14 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     c->cb_tile = !radeon_3d_tiling(s) ? 0 :
                  ((pitch >> 16) & 1) | (((pitch >> 17) & 1) << 1);
     /*
-     * COLOR_ENDIAN swaps the bytes of each pixel on their way to memory:
-     * ATI's Mac OS X driver renders with the 32 bit swap, so that the CPU
-     * reads back pixels in its own byte order.
+     * COLOR_ENDIAN swaps the bytes of each pixel on their way over the bus,
+     * as DP_SRC_ENDIAN does for the 2D engine: ATI's Mac OS X driver sets
+     * the 32 bit swap for every colour buffer, so that the CPU reads back
+     * pixels in system memory in its own byte order. Its back buffers in
+     * the video memory hold the pixels as the 2D engine and the CRTC take
+     * them, unswapped.
      */
-    c->cb_swap = (pitch >> 18) & 3;
+    c->cb_swap = c->cb_sys ? (pitch >> 18) & 3 : 0;
     if (!c->cb_pitch) {
         return false;
     }

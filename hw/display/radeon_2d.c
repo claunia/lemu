@@ -124,6 +124,7 @@ static int radeon_sc_coord(uint16_t value)
 typedef struct RadeonSurf2D {
     bool vram;
     bool need_swap;
+    int endian;                 /* DP_SRC_ENDIAN, outside the video memory */
     uint32_t base;
     uint32_t stride;
     unsigned int tile;
@@ -267,6 +268,7 @@ static void radeon_2d_surf(RadeonState *s, RadeonSurf2D *sf, uint32_t addr,
     /* the video memory keeps the order of the swap there, the rest LE */
     sf->need_swap = HOST_BIG_ENDIAN !=
                     (sf->vram && radeon_vram_xm(s, sf->base) != 0);
+    sf->endian = 0;
 }
 
 /* where pixel (x, y) of a surface is: a VRAM offset or a GPU address */
@@ -298,6 +300,29 @@ static uint32_t radeon_2d_swap(const ATI2DCtx *ctx, bool swap, uint32_t v)
     return v;
 }
 
+/*
+ * DP_SRC_ENDIAN: the swap of source pixels that come over the bus, as
+ * RB3D_COLORPITCH's COLOR_ENDIAN: 1 swaps the bytes of each 16 bit word,
+ * 2 all the bytes of a 32 bit pixel, 3 its two 16 bit halves. ATI's Mac
+ * OS X driver uploads textures from the GART with the 32 bit swap.
+ */
+static uint32_t radeon_2d_endian(const ATI2DCtx *ctx, int endian, uint32_t v)
+{
+    unsigned int bypp = ctx->bpp / 8;
+
+    switch (endian) {
+    case 1:
+        return bypp == 4 ? ((v & 0x00ff00ff) << 8) | ((v >> 8) & 0x00ff00ff) :
+               bypp == 2 ? bswap16(v) : v;
+    case 2:
+        return bypp == 4 ? bswap32(v) : bypp == 2 ? bswap16(v) : v;
+    case 3:
+        return bypp == 4 ? ror32(v, 16) : v;
+    default:
+        return v;
+    }
+}
+
 static uint32_t radeon_2d_px_read(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
                                   int x, int y)
 {
@@ -313,7 +338,9 @@ static uint32_t radeon_2d_px_read(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
     } else {
         radeon_gpu_rw(ctx->s, a, buf, bypp, false);
     }
-    return radeon_2d_swap(ctx, sf->need_swap, ldn_he_p(buf, bypp));
+    return radeon_2d_endian(ctx, sf->endian,
+                            radeon_2d_swap(ctx, sf->need_swap,
+                                           ldn_he_p(buf, bypp)));
 }
 
 static void radeon_2d_px_write(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
@@ -453,6 +480,9 @@ static void setup_2d_blt_ctx(RadeonState *s, ATI2DCtx *ctx)
                    s->regs.dst_tile);
     radeon_2d_surf(s, &ctx->ssurf, s->regs.src_offset, s->regs.src_pitch,
                    s->regs.src_tile);
+    if (!ctx->ssurf.vram) {
+        ctx->ssurf.endian = s->mmregs[DP_SRC_ENDIAN / 4] & 3;
+    }
     ctx->dst_offset = ctx->dsurf.base;
     /* pixels are kept in the order of the swap at their address */
     ctx->need_swap = ctx->dsurf.need_swap;
