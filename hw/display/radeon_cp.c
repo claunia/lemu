@@ -1677,11 +1677,14 @@ bool radeon_cp_mm_read(RadeonState *s, hwaddr addr, unsigned size,
         break;
     case RADEON_CP_CSQ_CNTL:
         /*
-         * The low byte counts the free entries of the primary queue. We run
-         * every packet as it comes, so the queue (as big as the 128 dword
-         * PIO aperture) is always empty.
+         * The low byte counts the free entries of the primary queue and the
+         * next one those of the indirect queue. We run every packet as it
+         * comes, so both queues (as big as the 128 dword PIO apertures) are
+         * always empty. ATI's Radeon driver of Mac OS X 10.0 waits for room
+         * in the indirect one before each packet, and drops the packet when
+         * it never comes.
          */
-        *val = (s->cp.csq_cntl & ~0xff) | 0x80;
+        *val = (s->cp.csq_cntl & ~0xffff) | 0x8080;
         break;
     case RADEON_CP_CSQ_MODE:
         *val = s->cp.csq_mode;
