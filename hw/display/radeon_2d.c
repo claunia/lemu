@@ -124,6 +124,7 @@ static int radeon_sc_coord(uint16_t value)
 typedef struct RadeonSurf2D {
     bool vram;
     bool need_swap;
+    int xm;                     /* the swap the video memory is kept in */
     int endian;                 /* DP_SRC_ENDIAN, outside the video memory */
     uint32_t base;
     uint32_t stride;
@@ -266,9 +267,21 @@ static void radeon_2d_surf(RadeonState *s, RadeonSurf2D *sf, uint32_t addr,
     sf->stride = stride;
     sf->tile = tile;
     /* the video memory keeps the order of the swap there, the rest LE */
-    sf->need_swap = HOST_BIG_ENDIAN !=
-                    (sf->vram && radeon_vram_xm(s, sf->base) != 0);
+    sf->xm = sf->vram ? radeon_vram_xm(s, sf->base) : 0;
+    sf->need_swap = HOST_BIG_ENDIAN != (sf->xm != 0);
     sf->endian = 0;
+}
+
+/*
+ * Whether pixels of bypp bytes move within the dwords of memory kept with
+ * swap xm, so that they cannot be read in place: 8 bit pixels with any
+ * swap, 16 bit ones with the 32 bit one. ATI's Mac OS X driver keeps the
+ * video memory in the 32 bit swap and uploads 8 bit alpha textures, the
+ * window shadows of Mac OS X 10.4.
+ */
+static bool radeon_2d_xm_moves(unsigned int bypp, int xm)
+{
+    return bypp == 1 ? xm != 0 : bypp == 2 && xm == 3;
 }
 
 /* where pixel (x, y) of a surface is: a VRAM offset or a GPU address */
@@ -334,10 +347,15 @@ static uint32_t radeon_2d_px_read(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
         return 0;
     }
     if (sf->vram) {
-        memcpy(buf, ctx->vga->vram_ptr + a, bypp);
-    } else {
-        radeon_gpu_rw(ctx->s, a, buf, bypp, false);
+        uint32_t v = 0;
+
+        /* the bytes of the pixel, wherever the swap keeps them */
+        for (unsigned int i = 0; i < bypp; i++) {
+            v |= (uint32_t)ctx->vga->vram_ptr[(a + i) ^ sf->xm] << (i * 8);
+        }
+        return radeon_2d_endian(ctx, sf->endian, v);
     }
+    radeon_gpu_rw(ctx->s, a, buf, bypp, false);
     return radeon_2d_endian(ctx, sf->endian,
                             radeon_2d_swap(ctx, sf->need_swap,
                                            ldn_he_p(buf, bypp)));
@@ -353,10 +371,14 @@ static void radeon_2d_px_write(const ATI2DCtx *ctx, const RadeonSurf2D *sf,
     if (!radeon_2d_px_addr(ctx, sf, x, y, &a)) {
         return;
     }
-    stn_he_p(buf, bypp, radeon_2d_swap(ctx, sf->need_swap, v));
     if (sf->vram) {
-        memcpy(ctx->vga->vram_ptr + a, buf, bypp);
-    } else {
+        for (unsigned int i = 0; i < bypp; i++) {
+            ctx->vga->vram_ptr[(a + i) ^ sf->xm] = v >> (i * 8);
+        }
+        return;
+    }
+    stn_he_p(buf, bypp, radeon_2d_swap(ctx, sf->need_swap, v));
+    {
         radeon_gpu_rw(ctx->s, a, buf, bypp, true);
     }
 }
@@ -761,7 +783,8 @@ static void rop_blt(const ATI2DCtx *ctx, const QemuRect *dst,
 {
     unsigned int bypp = ctx->bpp / 8;
     bool src_general = use_src && !ctx->host_data_active &&
-                       (!ctx->ssurf.vram || ctx->ssurf.tile);
+                       (!ctx->ssurf.vram || ctx->ssurf.tile ||
+                        radeon_2d_xm_moves(bypp, ctx->ssurf.xm));
     int i, j, x, y;
 
     for (j = 0; j < dst->height; j++) {
@@ -936,7 +959,11 @@ static bool radeon_2d_do_blt(ATI2DCtx *ctx, uint8_t use_pixman,
         return false;
     }
     if (use_src && !ctx->host_data_active &&
-        (!ctx->ssurf.vram || ctx->ssurf.tile)) {
+        (!ctx->ssurf.vram || ctx->ssurf.tile ||
+         radeon_2d_xm_moves(bypp, ctx->ssurf.xm))) {
+        ctx->general = true;
+    }
+    if (radeon_2d_xm_moves(bypp, ctx->dsurf.xm)) {
         ctx->general = true;
     }
     if (ctx->general) {
