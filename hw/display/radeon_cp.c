@@ -594,6 +594,24 @@ static uint32_t radeon_cp_xy(RadeonState *s, uint32_t xy, uint32_t wh)
     return ((uint32_t)x & 0x3fff) << 16 | ((uint32_t)y & 0x3fff);
 }
 
+/* Fills one rectangle of a paint packet, as radeon_cp_paint() says */
+static void radeon_cp_paint_rect(RadeonState *s, uint8_t op, uint32_t xy,
+                                 uint32_t wh)
+{
+    if ((op | 0x80) == CP3_CNTL_PAINT) {
+        int y1 = sextract32(xy, 16, 16), x1 = sextract32(xy, 0, 16);
+        int y2 = sextract32(wh, 16, 16), x2 = sextract32(wh, 0, 16);
+
+        if (x2 <= x1 || y2 <= y1) {
+            return;
+        }
+        xy = (uint32_t)(x1 & 0xffff) << 16 | (y1 & 0xffff);
+        wh = (uint32_t)(x2 - x1) << 16 | (y2 - y1);
+    }
+    radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, xy, wh));
+    radeon_cp_reg(s, DST_WIDTH_HEIGHT, wh);
+}
+
 /*
  * CNTL_PAINT_MULTI gives each rectangle as X:Y and W:H, as X.Org uses it.
  * CNTL_PAINT gives its corners instead: the top left as Y:X and the bottom
@@ -625,21 +643,7 @@ static bool radeon_cp_paint(RadeonState *s, uint8_t op, const uint32_t *d,
     radeon_cp_settings_apply(s, d, &st);
     radeon_cp_mono_apply(s, st.gui, d + st.dwords);
     for (; i < n; i += 2) {
-        uint32_t xy = d[i], wh = d[i + 1];
-
-        if (op == CP3_CNTL_PAINT) {
-            int y1 = sextract32(d[i], 16, 16), x1 = sextract32(d[i], 0, 16);
-            int y2 = sextract32(d[i + 1], 16, 16);
-            int x2 = sextract32(d[i + 1], 0, 16);
-
-            if (x2 <= x1 || y2 <= y1) {
-                continue;
-            }
-            xy = (uint32_t)(x1 & 0xffff) << 16 | (y1 & 0xffff);
-            wh = (uint32_t)(x2 - x1) << 16 | (y2 - y1);
-        }
-        radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, xy, wh));
-        radeon_cp_reg(s, DST_WIDTH_HEIGHT, wh);
+        radeon_cp_paint_rect(s, op, d[i], d[i + 1]);
     }
     return true;
 }
@@ -1067,9 +1071,12 @@ static void radeon_cp_short(RadeonState *s, uint8_t op, const uint32_t *d,
     switch (op) {
     case CP3_CNTL_PAINT:
     case CP3_CNTL_PAINT_MULTI:
-        while (i + 2 <= n) {
-            radeon_cp_reg(s, DST_X_Y, d[i++]);
-            radeon_cp_reg(s, DST_WIDTH_HEIGHT, d[i++]);
+        /*
+         * As in the long forms: ATI's Windows 98 driver clears the
+         * buffers of OpenGL games with a short CNTL_PAINT of two corners.
+         */
+        for (; i + 2 <= n; i += 2) {
+            radeon_cp_paint_rect(s, op, d[i], d[i + 1]);
         }
         break;
     case CP3_CNTL_BITBLT:
