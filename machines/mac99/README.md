@@ -1,70 +1,99 @@
-# Mac OS X on the Power Mac G4 (mac99) with an ATI Radeon
+# Mac OS X on the Power Mac G4 (mac99) with an ATI card
 
 <!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
 
-**TL;DR** [macosx1039/run.sh](macosx1039/run.sh) boots Mac OS X 10.3.9 on
-`-M mac99` with LEMU's `radeon` device as a Radeon 9200 and Apple's own ATI
-drivers: `ATIRadeon8500.kext` (the 2D accelerator), the ATI `ndrv` and the
-ATI OpenGL renderer. It needs `pc-bios/openbios-ppc-radeon`, an OpenBIOS
-that runs the Open Firmware FCode of the card's ROM as a Mac does.
+**TL;DR** `-M mac99` with a G4 is a Power Mac G4 (AGP Graphics): its
+default card is an ATI Rage 128 Pro in the AGP slot, with the ROM of
+Apple's card. [macosx1039/run.sh](macosx1039/run.sh) boots Mac OS X 10.3.9
+on it to the desktop with Apple's own Rage 128 drivers:
+`ATIRage128.kext` and the `ATY,Rage128` `ndrv`. `MODEL=` gives a Radeon
+instead, also in the AGP slot.
 
 ## Running it
 
-    ROM=roms/ati_ret_9200_201_pciagp_full.rom ./run.sh
+    ./run.sh
 
-in a folder with `macosx_10.3.9.qcow2` (and the ROM). `Q=` picks the QEMU
-binary, `MODEL=` the radeon model that goes with the ROM:
+in a folder with `macosx_10.3.9.qcow2`. `Q=` picks the QEMU binary.
 
-| ROM (Apple's ATI card) | `MODEL=` | Nodes the FCode makes |
-|---|---|---|
-| Radeon 9200 Mac Edition (retail) | `rv280` (5960) | `ATY,BugsyParent`, `ATY,Bugsy_A`, `_B` |
-| Radeon 9200 (OEM) | `rv280b` (5961) | `ATY,BelcheriParent` |
-| Radeon 9000 Pro (OEM) | `rv250d` (4966) | `ATY,PheonixParent` |
-| Radeon 9000 Pro (retail) | `rv250d` (4966) | `ATY,Radeon9000iParent` |
-| Radeon 8500 Mac Edition | `r200` (514c) | `ATY,R200Parent`, `ATY,R200i_A`, `_B` |
-| Radeon 7500 (G4 OEM) | `rv200` (5157) | `ATY,BlueStoneParent` |
-| Radeon 7000 Mac Edition | `rv100` (5159) | `ATY,RV100Parent`, `ATY,RV100ad_A`, `_B` |
-| Radeon 7200 (PCI) | `5144` | `ATY,RADEONp` (one head) |
+| Variable | What it does |
+|---|---|
+| (none) | The Rage 128 Pro, `ati-vga`, with `pc-bios/ati-mac-rage128p.rom` |
+| `MODEL=rv280` | `-vga none -device radeon,model=rv280`, with the Mac ROM of that model |
+| `ROM=file.rom` | That ROM (an Open Firmware FCode image) instead, for either card |
 
-The FCode of every ROM above runs and makes its nodes; Mac OS X was booted
-to the desktop with the Radeon 9200 retail and the Radeon 8500 ROMs.
-The ROM must be an Open Firmware image (PCI code type 1), as the ROMs of
-Apple's ATI cards are. With one, Mac OS X sees the card as on a Mac: the
-FCode reads the monitor's EDID, sets 1280x800, puts its `ndrv` in
-`driver,AAPL,MacOS,PowerPC`, and System Preferences offers every mode and
-depth of the monitor.
+## The card and its ROM
 
-Without `ROM=` the card has QEMU's PC BIOS, which has no FCode. The
-firmware then makes the nodes and `ATY,*` properties of Apple's FCode
-itself (with the EDID it reads through DDC) and a console in the mode of
-`-g`. The ATI `ndrv` on the disk and `ATIRadeon8500.kext` attach, but the
-`ndrv` stays in that boot mode: Displays lists only it.
+On `mac99` with a G4 CPU (the default of `qemu-system-ppc`):
 
-## What works (Radeon 9200 ROM)
+- the default display is `ati`, the Rage 128 Pro (1002:5046), on the
+  UniNorth AGP bus, as in the AGP slot of the G4;
+- an `ati-vga` or `radeon` given with `-device` and no `bus=` goes on the
+  AGP bus too (a `radeon` unless `agp=off`), and `-device radeon` turns
+  the default card off;
+- a card in the AGP slot without `romfile=` gets the ROM of ATI's Mac card
+  of its PCI ID from pc-bios, as Macs had them:
 
-- OpenBIOS console, BootX and the verbose boot on the card at 1280x800.
-- The desktop through `IOATINDRV` (`.Display_DualHead`) on
-  `ATY,Bugsy_A@0`, with `ATIRadeon8500` and its `ATIR2002DContext` and
-  `ATIR200Surface` under `ATY,BugsyParent@F`; `kextstat` shows
-  `com.apple.ATIRadeon8500` and `com.apple.driver.ndrv.ATY,Bugsy`.
-- Resolution and depth changes in System Preferences (1024x768, thousands
-  and millions of colours tried).
-- System Profiler: `ATY,RV280`, 64 MB, ROM 113-A27503-201, display
-  "QEMU Monitor" 1280x800 32-bit, `ATY,Bugsy_B` with no display.
-- OpenGL: CGL lists ATI's hardware renderer 0x21601 (accelerated, 64 MB).
-  Quartz Extreme is off (`CGDisplayUsesOpenGLAcceleration` 0): Mac OS X
-  10.3 gives it to AGP cards only, and the card is on the PCI bus.
+| ROM | PCI ID | Card | Device | Nodes its FCode makes |
+|---|---|---|---|---|
+| `ati-mac-rage128p.rom` | 1002:5046 | Rage 128 Pro (Apple OEM 1.36) | `ati-vga` | `ATY,Rage128Pd` |
+| `ati-mac-r100.rom` | 1002:5144 | Radeon 7200 | `radeon,model=r100` | `ATY,RADEONp` |
+| `ati-mac-rv100.rom` | 1002:5159 | Radeon 7000 | `radeon` (`rv100`, the default) | `ATY,RV100Parent`, `ATY,RV100ad_A`, `_B` |
+| `ati-mac-rv200.rom` | 1002:5157 | Radeon 7500 (G4 OEM) | `radeon,model=rv200` | `ATY,BlueStoneParent` |
+| `ati-mac-r200.rom` | 1002:514c | Radeon 8500 | `radeon,model=r200` | `ATY,R200Parent`, `ATY,R200i_A`, `_B` |
+| `ati-mac-rv250d.rom` | 1002:4966 | Radeon 9000 Pro | `radeon,model=rv250d` | `ATY,Radeon9000iParent` |
+| `ati-mac-rv280.rom` | 1002:5960 | Radeon 9200 | `radeon,model=rv280` | `ATY,BugsyParent`, `ATY,Bugsy_A`, `_B` |
+| `ati-mac-rv280b.rom` | 1002:5961 | Radeon 9200 (OEM) | `radeon,model=rv280b` | `ATY,BelcheriParent` |
+
+Models without a Mac ROM keep QEMU's `vgabios-ati.bin`; `romfile=` wins,
+also an empty one. With a ROM, the firmware runs its FCode as a Mac does:
+it makes the nodes, draws the console (the Rage 128 Pro's at 640x480)
+and puts the card's `ndrv` in `driver,AAPL,MacOS,PowerPC`. Without FCode
+in the ROM the firmware makes the nodes and `ATY,*` properties of Apple's
+FCode itself (with the EDID it reads through DDC) and a console in the
+mode of `-g`.
+
+`-vga std` gives QEMU's VGA on the PCI bus. With a 970 CPU
+(`qemu-system-ppc64`) mac99 is a G5: no AGP bus, `openbios-ppc` and QEMU's
+VGA, as before.
+
+## What works
+
+Rage 128 Pro (the default, `run.sh`):
+
+- OpenBIOS console from Apple's FCode, BootX and the verbose boot.
+- The desktop at 1280x800 in millions of colours through
+  `.Display_Rage128` (`IOATI128NDRV`) on `ATY,Rage128Pd@C`, with
+  `ATIRage128` attached; `kextstat` shows `com.apple.ATIRage128` (3.2.8)
+  and `com.apple.driver.ndrv.ATY,Rage128Pd`.
+- Displays lists the modes of the monitor's EDID (640x480 to 1920x1080);
+  1024x768 and 1280x800 in 256, thousands and millions of colours tried.
+- The hardware cursor in thousands and millions of colours (in 256
+  colours Mac OS X draws the pointer itself).
+- 2D acceleration: ATI's driver sends its fills and copies through the
+  CCE in PIO mode, with indirect buffers in the PCI GART.
+
+Radeon 9200 (`MODEL=rv280`): the desktop at 1280x800 with ATI's drivers
+(`ATIRadeon8500.kext`, the ATI `ndrv`), the card in the AGP slot. Earlier,
+on the PCI bus: System Profiler shows `ATY,RV280`, 64 MB, ROM
+113-A27503-201; OpenGL lists ATI's hardware renderer; resolution and depth
+changes work.
 
 ## Firmware
 
-[firmware/build.sh](firmware/build.sh) builds `pc-bios/openbios-ppc-radeon`
-in Docker ([firmware/Dockerfile](firmware/Dockerfile), the fcode-utils
-image of `roms/openbios/docker`) from `roms/openbios` and
+[firmware/build.sh](firmware/build.sh) builds `pc-bios/openbios-ppc-mac99`,
+mac99's firmware with a G4, in Docker ([firmware/Dockerfile](firmware/Dockerfile),
+the fcode-utils image of `roms/openbios/docker`) from `roms/openbios` and
+two patches.
+
 [firmware/openbios-radeon.patch](firmware/openbios-radeon.patch):
 
-- the Radeons of the R100 and R200 families in the PCI database; their
-  callback runs the FCode image of the PCI ROM with `byte-load`, or makes
-  Apple's nodes when there is none;
+- the Rage 128 Pro and the Radeons of the R100 and R200 families in the
+  PCI database; their callback runs the FCode image of the PCI ROM with
+  `byte-load`, or makes Apple's nodes when there is none;
+- for the Rage 128 Pro it first sets `DAC_8BIT_EN`, as Apple's FCode
+  writes the palette with 8 bits a gun; without FCode it sets the mode
+  through the card's CRTC registers, not the VGA ports, which are not
+  where the firmware's ISA I/O is when the card is on the AGP bus;
 - `map-in`, `map-out` and `config-b@` ... `config-l!` on the PCI bus nodes,
   which plug-in FCode calls (`map-in` takes the address from
   `assigned-addresses`, as Apple's FCode passes it, or an offset in the
@@ -76,17 +105,33 @@ image of `roms/openbios/docker`) from `roms/openbios` and
 - the main PCI bus of mac99 has 512 MB from 0x80000000, room for the
   Radeon's 128 MB aperture with its registers and ROM after it.
 
+[firmware/openbios-agp.patch](firmware/openbios-agp.patch): the AGP bus,
+`/pci@f0000000`, and the card in its slot in the device tree; its buses
+are numbered from 0x80 inside OpenBIOS, and the `my-space` of the card's
+FCode has that bus number.
+
 ## QEMU changes
 
+- `hw/ppc/mac_newworld.c`: the Rage 128 Pro in the AGP slot by default,
+  cards without a bus there, their Mac ROMs, `openbios-ppc-mac99`.
 - `hw/pci-host/uninorth.c`: the main PCI bus has 512 MB from 0x80000000
-  (and says so in register 0x48 for Mac OS X's AppleMacRiscPCI), as the
-  firmware above expects. The AGP bus still has no memory window, so the
-  card stays on the main PCI bus.
-- `hw/display/radeon.c`: aperture 1, the second half of the linear
+  (and says so in register 0x48 for Mac OS X's AppleMacRiscPCI); the AGP
+  bus has its memory window and a GART.
+- `hw/display/ati.c` (Rage 128): aperture 1, the upper half of the linear
   aperture, shows the video memory too (Apple's FCode and Mac OS X put the
-  frame buffer there), with the tiled surfaces on both; on the R200 family
-  the tile mode of `SURFACE*_INFO` has R200's meaning (1 macro, 2 micro, 3
-  both).
+  frame buffer there); the display follows the swap of `CONFIG_CNTL`,
+  which Mac OS X sets after the depth of a new mode.
+- `hw/display/ati_cce.c`: the CCE's PIO modes (Apple's driver uses mode
+  7) and the 2D type 3 packets (`PAINT`, `PAINT_MULTI`, `BITBLT`,
+  `BITBLT_MULTI`, `TRANS_BITBLT`).
+- `hw/display/radeon.c`: aperture 1 too, with the tiled surfaces on both;
+  on the R200 family the tile mode of `SURFACE*_INFO` has R200's meaning.
 - `hw/display/radeon_2d.c`: the 2D engine starts left to right, top to
   bottom; ATI's Mac OS X driver never writes `DP_CNTL`.
 - `hw/ppc/Kconfig`: `MAC_NEWWORLD` implies `RADEON`.
+
+## Not done
+
+- The Rage 128 Pro has no AGP capability: Apple's driver runs its CCE in
+  PIO mode with a PCI GART, so it needs none.
+- Quartz Extreme needs a Radeon or a GeForce; the Rage 128 has none.
