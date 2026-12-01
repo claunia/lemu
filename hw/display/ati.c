@@ -1077,16 +1077,21 @@ static uint64_t ati_reg_read(void *opaque, hwaddr addr, unsigned int size)
         s->vga.dac_sub_index = 0;
         break;
     }
-    case CNFG_CNTL:
-        val = s->regs.config_cntl;
+    case CNFG_CNTL ... CNFG_CNTL + 3:
+        val = ati_reg_read_offs(s->regs.config_cntl, addr - CNFG_CNTL, size);
         break;
     case CNFG_MEMSIZE:
         val = s->vga.vram_size;
         break;
     case CONFIG_APER_0_BASE:
-    case CONFIG_APER_1_BASE:
         val = pci_default_read_config(&s->dev,
                                       PCI_BASE_ADDRESS_0, size) & 0xfffffff0;
+        break;
+    case CONFIG_APER_1_BASE:
+        /* aperture 1 is the upper half of the linear aperture */
+        val = (pci_default_read_config(&s->dev,
+                                       PCI_BASE_ADDRESS_0, size) &
+               0xfffffff0) + memory_region_size(&s->linear_aper) / 2;
         break;
     case CONFIG_APER_SIZE:
         val = memory_region_size(&s->linear_aper) / 2;
@@ -1339,6 +1344,24 @@ void ati_mmio_write(ATIVGAState *s, hwaddr addr, uint64_t data,
     if (addr < CUR_OFFSET || addr > CUR_CLR1 || ATI_DEBUG_HW_CURSOR) {
         trace_ati_mm_write(size, addr, ati_reg_name(addr & ~3ULL), data);
     }
+    /*
+     * The _C copies of the destination settings, which Apple's Rage 128
+     * drivers set in their command streams, set the registers themselves
+     */
+    switch (addr) {
+    case DST_PITCH_OFFSET_C:
+        addr = DST_PITCH_OFFSET;
+        break;
+    case DP_GUI_MASTER_CNTL_C:
+        addr = DP_GUI_MASTER_CNTL;
+        break;
+    case SC_TOP_LEFT_C:
+        addr = SC_TOP_LEFT;
+        break;
+    case SC_BOTTOM_RIGHT_C:
+        addr = SC_BOTTOM_RIGHT;
+        break;
+    }
     if (ati_2d_reg_write(s, addr, data, size) ||
         ati_cce_write(s, addr, data, size)) {
         return;
@@ -1502,8 +1525,17 @@ void ati_mmio_write(ATIVGAState *s, hwaddr addr, uint64_t data,
         vga_ioport_write(&s->vga, VGA_PEL_D, (data >> 12) & 0xff);
         vga_ioport_write(&s->vga, VGA_PEL_D, (data >> 2) & 0xff);
         break;
-    case CNFG_CNTL:
-        s->regs.config_cntl = data;
+    case CNFG_CNTL ... CNFG_CNTL + 3:
+        ati_reg_write_offs(&s->regs.config_cntl, addr - CNFG_CNTL, data, size);
+        /*
+         * Mac OS X sets the swap of the apertures after the depth of a new
+         * mode: the display reads the frame buffer as it swaps now
+         */
+        if (s->mode == EXT_MODE &&
+            s->vga.big_endian_fb != ati_big_endian_fb(s)) {
+            s->vga.big_endian_fb = ati_big_endian_fb(s);
+            qemu_console_hw_invalidate(s->vga.con);
+        }
         break;
     case CRTC_H_TOTAL_DISP ... CRTC_H_TOTAL_DISP + 3:
     {
@@ -2315,9 +2347,10 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     memory_region_init_alias(&s->io, OBJECT(s), "ati.io", &s->mm, 0, 0x100);
 
     /*
-     * The framebuffer is at the beginning of the linear aperture. For
-     * Rage128 the upper half of the aperture is reserved for an AGP
-     * window (which we do not emulate.)
+     * The framebuffer is at the beginning of the linear aperture, aperture
+     * 0, and again in its upper half, aperture 1, when it fits there. The
+     * Open Firmware FCode of Apple's Rage 128 cards and Mac OS X put the
+     * frame buffer in aperture 1, which swaps bytes as APER_1_ENDIAN says.
      */
     if (!s->linear_aper_sz) {
         s->linear_aper_sz = ATI_RAGE128_LINEAR_APER_SIZE;
@@ -2337,6 +2370,12 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     memory_region_init(&s->linear_aper, OBJECT(dev), "ati-linear-aperture0",
                        s->linear_aper_sz);
     memory_region_add_subregion(&s->linear_aper, 0, &vga->vram);
+    if (vga->vram_size <= s->linear_aper_sz / 2) {
+        memory_region_init_alias(&s->aper1, OBJECT(dev), "ati-aperture1",
+                                 &vga->vram, 0, vga->vram_size);
+        memory_region_add_subregion(&s->linear_aper, s->linear_aper_sz / 2,
+                                    &s->aper1);
+    }
 
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->linear_aper);
     pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
