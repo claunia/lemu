@@ -42,6 +42,7 @@
 #define PP_TXOFFSET_0           0x1c5c
 #define PP_TXCBLEND_0           0x1c60
 #define PP_TXABLEND_0           0x1c64
+#define PP_TFACTOR_0            0x1c68
 #define RB3D_STENCILREFMASK     0x1d7c
 #define PP_CUBIC_OFFSET_T0(f)   (0x1dd0 + (f) * 4)
 #define SE_CNTL_STATUS          0x2140
@@ -534,6 +535,7 @@ static void test_indx_buffer(void)
 #define R200_SE_VTX_FMT_0           0x2088
 #define R200_SE_VTX_FMT_1           0x208c
 #define R200_SE_TCL_OUTPUT_FMT_0    0x2090
+#define R200_SE_TCL_OUTPUT_FMT_1    0x2094
 #define R200_SE_VPORT_XSCALE        0x2098
 #define R200_SE_VTE_CNTL            0x20b0
 #define R200_SE_VAP_CNTL_STATUS     0x2140
@@ -545,6 +547,8 @@ static void test_indx_buffer(void)
 #define R200_TCL_PER_LIGHT_CTL_0    0x2270
 #define R200_PP_TXFILTER_0          0x2c00
 #define R200_PP_TXFORMAT_0          0x2c04
+#define R200_PP_TXSIZE_0            0x2c0c
+#define R200_PP_TXPITCH_0           0x2c10
 #define R200_PP_TXOFFSET_0          0x2d00
 #define R200_PP_TXCBLEND_0          0x2f00
 #define R200_PP_TXCBLEND2_0         0x2f04
@@ -903,6 +907,103 @@ static void test_r100_tcl_texgen(void)
     stop(&t);
 }
 
+/*
+ * The offset of pixel x, y of a macro tiled ARGB8888 buffer at base, which
+ * gives the bank of its first tile
+ */
+static uint32_t macro_tiled(uint32_t base, uint32_t pitch, int x, int y)
+{
+    uint32_t xb = x * 4, o;
+
+    o = ((y >> 3) * (pitch >> 8) + (xb >> 8)) << 11;
+    o |= (((y >> 2) ^ (xb >> 8) ^ (base >> 11)) & 1) << 10;
+    o |= (((y >> 3) ^ (xb >> 7)) & 1) << 9;
+    o |= (((y >> 1) ^ (xb >> 7)) & 1) << 8;
+    o |= (((y >> 2) ^ (xb >> 6)) & 1) << 7;
+    o |= (y & 1) << 6;
+    return o | (xb & 63);
+}
+
+/*
+ * A rectangle texture (NON_POWER2, TXSIZE and TXPITCH) with texel
+ * coordinates (SE_VTE_CNTL's ST_DENORM), drawn with the TCL into a macro
+ * tiled colour buffer, as Mac OS X's window server composites its menu
+ * bar: a 1280 x 22 buffer away from 0, a piece of 256 texels at x 512.
+ * Its alpha is the texture factor's, which ATI's driver sets at the R100's
+ * PP_TFACTOR_0, and an alpha test lets only alpha above 0 through. Every
+ * pixel gets the texel it maps to.
+ */
+#define MENU_BAR    0x7fd000
+
+static void test_r200_rect_texture(const void *model)
+{
+    static const float quad[4][2] = { { 0, 0 }, { 256, 0 }, { 256, 22 },
+                                      { 0, 22 } };
+    static const float vport[4] = { 640, 640, 11, 11 };
+    static uint32_t tex[256 * 22];
+    uint32_t vb[4 * 8], d[5];
+    Ctx t;
+    int i, x, y;
+
+    tcl_start(&t, model);
+    for (y = 0; y < 22; y++) {
+        for (x = 0; x < 256; x++) {
+            tex[y * 256 + x] = cpu_to_le32(0xff000000 | x << 8 | y);
+        }
+    }
+    qpci_memwrite(t.dev, t.fb, TEX, tex, sizeof(tex));
+    reg(&t, RB3D_COLOROFFSET, MENU_BAR);
+    reg(&t, RB3D_COLORPITCH, 1280 | 1 << 16);    /* macro tiled */
+    reg(&t, RE_WIDTH_HEIGHT, 1279 | 21 << 16);
+    for (i = 0; i < 4; i++) {
+        reg(&t, R200_SE_VPORT_XSCALE + i * 4, f2u(vport[i]));
+    }
+    reg(&t, R200_PP_TXFILTER_0, 0);
+    reg(&t, R200_PP_TXFORMAT_0, 6 | 0x40 | 0x80); /* ARGB8888, NON_POWER2 */
+    reg(&t, R200_PP_TXSIZE_0, 255 | 21 << 16);
+    reg(&t, R200_PP_TXPITCH_0, 1024 - 32);
+    reg(&t, R200_PP_TXOFFSET_0, TEX);
+    reg(&t, PP_CNTL, 1 << 4 | 1 << 12 | 1 << 23); /* alpha test */
+    reg(&t, PP_MISC, 5 << 8);                    /* alpha above 0 */
+    reg(&t, PP_TFACTOR_0, 0xff000000);
+    reg(&t, R200_PP_TXCBLEND_0, 10 << 10);       /* 0 * 0 + R0 */
+    reg(&t, R200_PP_TXABLEND_0, 8 << 10);        /* 0 * 0 + TFACTOR */
+    reg(&t, R200_SE_VTE_CNTL, 0x3f | 1 << 10 | 1 << 12);
+    reg(&t, R200_SE_VTX_FMT_0, R200_VTX_Z0 | R200_VTX_W0);
+    reg(&t, R200_SE_VTX_FMT_1, 4);               /* s, t, r, q */
+    reg(&t, R200_SE_TCL_OUTPUT_FMT_0, R200_VTX_Z0 | R200_VTX_W0);
+    reg(&t, R200_SE_TCL_OUTPUT_FMT_1, 4);
+    /* clip space from the corners */
+    for (i = 0; i < 4; i++) {
+        vb[i * 4] = cpu_to_le32(f2u((quad[i][0] + 512) / 640 - 1));
+        vb[i * 4 + 1] = cpu_to_le32(f2u(quad[i][1] / 11 - 1));
+        vb[i * 4 + 2] = 0;
+        vb[i * 4 + 3] = cpu_to_le32(f2u(1));
+        vb[16 + i * 4] = cpu_to_le32(f2u(quad[i][0]));
+        vb[16 + i * 4 + 1] = cpu_to_le32(f2u(quad[i][1]));
+        vb[16 + i * 4 + 2] = 0;
+        vb[16 + i * 4 + 3] = cpu_to_le32(f2u(1));
+    }
+    qpci_memwrite(t.dev, t.fb, VB, vb, sizeof(vb));
+    d[0] = 2;
+    d[1] = 4 | 4 << 8 | 4 << 16 | 4 << 24;
+    d[2] = VB;
+    d[3] = VB + 16 * 4;
+    pkt3(&t, 0x2f, d, 4);                        /* 3D_LOAD_VBPNTR */
+    d[0] = 13 | (2 << 4) | 4 << 16;              /* a quad */
+    pkt3(&t, 0x34, d, 1);                        /* 3D_DRAW_VBUF_2 */
+    for (y = 0; y < 22; y += 3) {
+        for (x = 0; x < 256; x += 7) {
+            uint32_t v = qpci_io_readl(t.dev, t.fb, MENU_BAR +
+                                       macro_tiled(MENU_BAR, 1280 * 4,
+                                                   512 + x, y));
+
+            g_assert_cmphex(v, ==, 0xff000000 | x << 8 | y);
+        }
+    }
+    stop(&t);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -931,5 +1032,7 @@ int main(int argc, char **argv)
                         test_tcl_transform);
     qtest_add_data_func("/radeon-3d/rv280/tcl-light", "rv280", test_tcl_light);
     qtest_add_data_func("/radeon-3d/rv250/abgr8888", "rv250", test_r200_abgr);
+    qtest_add_data_func("/radeon-3d/rv280/rect-texture", "rv280",
+                        test_r200_rect_texture);
     return g_test_run();
 }
