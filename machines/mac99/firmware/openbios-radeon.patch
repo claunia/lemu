@@ -1,6 +1,6 @@
-diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/arch/ppc/qemu/init.c ob/arch/ppc/qemu/init.c
+diff -ruN -x obj-ppc -x build.err -x config-host.mak -x '*.orig' ob.orig/arch/ppc/qemu/init.c ob/arch/ppc/qemu/init.c
 --- ob.orig/arch/ppc/qemu/init.c	2026-07-04 20:02:42.000000000 +0100
-+++ ob/arch/ppc/qemu/init.c	2026-12-01 09:55:44.269332539 +0000
++++ ob/arch/ppc/qemu/init.c	2026-12-01 13:21:42.657885992 +0000
 @@ -12,6 +12,7 @@
   *   based on mol/init.c:
   *
@@ -24,9 +24,9 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/arch/ppc/qemu/init.
              { .type = 0, .parentaddr = 0, .childaddr = 0, .len = 0 }
           },
          .irqs = { 0x1b, 0x1c, 0x1d, 0x1e }
-diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/drivers/pci.c
+diff -ruN -x obj-ppc -x build.err -x config-host.mak -x '*.orig' ob.orig/drivers/pci.c ob/drivers/pci.c
 --- ob.orig/drivers/pci.c	2026-07-04 20:02:42.000000000 +0100
-+++ ob/drivers/pci.c	2026-12-01 10:51:14.337875033 +0000
++++ ob/drivers/pci.c	2026-12-01 13:21:51.683911682 +0000
 @@ -8,6 +8,7 @@
   *   (C) 2005 Ed Schouten <ed@fxq.nl>
   *
@@ -177,7 +177,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  	{ "dma-alloc",		ob_pci_dma_alloc	},
  	{ "dma-free",		ob_pci_dma_free		},
  	{ "dma-map-in",		ob_pci_dma_map_in	},
-@@ -1053,6 +1176,512 @@
+@@ -1053,6 +1176,517 @@
  	return 0;
  }
  
@@ -644,6 +644,11 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +     */
 +    mmio = ob_pci_map(config->assigned[2], config->sizes[2]);
 +    r128_out(mmio, R128_DAC_CNTL, r128_in(mmio, R128_DAC_CNTL) | 1u << 8);
++    /*
++     * A bus master, as the firmware of a Mac leaves it: Mac OS 9's ATI
++     * drivers never set the bit, yet read the GART table through it.
++     */
++    ob_pci_enable_bus_master(config);
 +    if (!pci_run_rom_fcode(config)) {
 +        rage128_no_fcode(config, mmio);
 +    }
@@ -690,9 +695,9 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  int ebus_config_cb(const pci_config_t *config)
  {
  #ifdef CONFIG_DRIVER_EBUS
-diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_database.c ob/drivers/pci_database.c
+diff -ruN -x obj-ppc -x build.err -x config-host.mak -x '*.orig' ob.orig/drivers/pci_database.c ob/drivers/pci_database.c
 --- ob.orig/drivers/pci_database.c	2026-07-04 20:02:42.000000000 +0100
-+++ ob/drivers/pci_database.c	2026-12-01 09:57:53.730479282 +0000
++++ ob/drivers/pci_database.c	2026-12-01 13:21:42.658591029 +0000
 @@ -1,3 +1,7 @@
 +/*
 + * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
@@ -780,9 +785,9 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
          0, 0, 0,
          NULL, NULL,
      },
-diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_database.h ob/drivers/pci_database.h
+diff -ruN -x obj-ppc -x build.err -x config-host.mak -x '*.orig' ob.orig/drivers/pci_database.h ob/drivers/pci_database.h
 --- ob.orig/drivers/pci_database.h	2026-07-04 20:02:42.000000000 +0100
-+++ ob/drivers/pci_database.h	2026-12-01 09:57:53.730575306 +0000
++++ ob/drivers/pci_database.h	2026-12-01 13:21:42.658728042 +0000
 @@ -1,3 +1,7 @@
 +/*
 + * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
@@ -807,9 +812,9 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
  extern int host_config_cb(const pci_config_t *config);
  extern int sabre_config_cb(const pci_config_t *config);
  extern int bridge_config_cb(const pci_config_t *config);
-diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/forth/device/display.fs ob/forth/device/display.fs
+diff -ruN -x obj-ppc -x build.err -x config-host.mak -x '*.orig' ob.orig/forth/device/display.fs ob/forth/device/display.fs
 --- ob.orig/forth/device/display.fs	2026-07-04 20:02:42.000000000 +0100
-+++ ob/forth/device/display.fs	2026-12-01 09:55:44.270186986 +0000
++++ ob/forth/device/display.fs	2026-12-01 13:21:42.658831832 +0000
 @@ -3,6 +3,7 @@
  \ this code implements IEEE 1275-1994 ch. 5.3.6
  \ 
@@ -840,9 +845,9 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/forth/device/displa
    screen-width #columns char-width * - 2/ to window-left
    screen-height #lines char-height * - 2/ to window-top
    
-diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/forth/device/other.fs ob/forth/device/other.fs
+diff -ruN -x obj-ppc -x build.err -x config-host.mak -x '*.orig' ob.orig/forth/device/other.fs ob/forth/device/other.fs
 --- ob.orig/forth/device/other.fs	2026-07-04 20:02:42.000000000 +0100
-+++ ob/forth/device/other.fs	2026-12-01 09:55:44.270296416 +0000
++++ ob/forth/device/other.fs	2026-12-01 13:21:42.658945192 +0000
 @@ -3,6 +3,7 @@
  \ this code implements IEEE 1275-1994 ch. 5.3.7
  \ 
