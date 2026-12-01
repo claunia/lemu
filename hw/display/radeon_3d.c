@@ -769,7 +769,11 @@ static void rgb565_to_float(uint16_t v, float out[4])
 static void radeon_dxt_texel(const ATITexture *t, const ATITexLevel *l,
                              int x, int y, float out[4])
 {
-    uint32_t off = l->off + (y >> 2) * l->pitch + (x >> 2) * t->block;
+    /* the blocks are laid out as 32 bit pixels, a row of blocks a row */
+    uint32_t off = l->off +
+                   radeon_3d_tile_offset(t->tbase + l->off, l->tile, l->pitch,
+                                         (x >> 2) * (t->block / 4), y >> 2,
+                                         4);
     uint8_t b[16];
     const uint8_t *cb = t->fmt == 12 ? b : b + 8;
     uint16_t c0, c1;
@@ -1085,7 +1089,7 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     t->block = t->fmt == 12 ? 8 : t->fmt == 14 || t->fmt == 15 ? 16 : 0;
     t->route = c->r200 ? MIN((fmt >> 24) & 7, ATI_3D_UNITS - 1) : n;
     t->swap = offset & 3;
-    t->tile = t->block || !radeon_3d_tiling(s) ? 0 : (offset >> 2) & 7;
+    t->tile = !radeon_3d_tiling(s) ? 0 : (offset >> 2) & 7;
     /* the rows of the last tiles, which the texture takes all of */
     t->tile_rows = t->tile & 1 ? 16 : t->tile ? 4 : 1;
     if (fmt & TXF_NON_POWER2) {
@@ -1100,7 +1104,7 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
         t->lvl[0].w = t->w;
         t->lvl[0].h = t->h;
         t->lvl[0].pitch = (pitch & 0x3fe0) + 32;
-        t->lvl[0].tile = t->tile;
+        t->lvl[0].tile = t->block ? 0 : t->tile;
         size = t->lvl[0].pitch * (t->block ? DIV_ROUND_UP(t->h, 4) :
                                   ROUND_UP(t->h, t->tile_rows));
     } else {
@@ -1122,10 +1126,22 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
             l->h = MAX(t->h >> i, 1);
             l->off = size;
             if (t->block) {
-                /* rows of 4x4 blocks */
-                l->pitch = MAX(DIV_ROUND_UP(l->w, 4) * t->block, 32);
-                l->tile = 0;
-                size += l->pitch * DIV_ROUND_UP(l->h, 4);
+                /*
+                 * Rows of 4x4 blocks, tiled as if each row were a row of
+                 * 32 bit pixels: ATI's fglrx tiles its S3TC textures so
+                 */
+                int bw = DIV_ROUND_UP(l->w, 4) * t->block;
+                int bh = DIV_ROUND_UP(l->h, 4);
+                int micro = t->tile & 6;
+
+                l->tile = micro;
+                if ((t->tile & 1) && bw >= 256 && bh >= (micro ? 16 : 8)) {
+                    l->tile |= 1;
+                }
+                l->pitch = micro ? ROUND_UP(2 * bw, 32) / 2 :
+                                   MAX(ROUND_UP(bw, 32), 32);
+                size += l->pitch * (l->tile & 1 ? ROUND_UP(bh, 16) :
+                                    micro ? ROUND_UP(bh, 2) : bh);
             } else {
                 radeon_tex_level_layout(t, l, c->r200);
                 size += l->pitch * (l->tile & 4 ? ROUND_UP(l->h, 4) :
