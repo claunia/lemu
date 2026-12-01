@@ -1260,6 +1260,24 @@ static void ati_es1000_crtc_2d(void)
     g_assert_cmphex(qtest_readw(qts, IA64_RV100_FB_BASE + 0x2752), ==,
                     0x1122);
 
+    /*
+     * With the 16 bit RBBM_GUICNTL swap the words hold the engine's
+     * pixels, as ATI's Mac OS 9 driver sends 16 bit textures: through the
+     * 16 bit swap of the aperture the CPU reads back the pixels it wrote.
+     */
+    qtest_memset(qts, IA64_RV100_FB_BASE + 0x2790, 0, 4);
+    qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DST_OFFSET, 0x2790);
+    qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_RBBM_GUICNTL,
+                 ATI_HOST_SWAP_16BIT);
+    qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DST_WIDTH, 2);
+    qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_HOST_DATA_LAST,
+                 0x28a129a5);
+    g_assert_cmphex(qtest_readw(qts, IA64_RV100_FB_BASE + 0x2790), ==,
+                    0x29a5);
+    g_assert_cmphex(qtest_readw(qts, IA64_RV100_FB_BASE + 0x2792), ==,
+                    0x28a1);
+    qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_RBBM_GUICNTL, 0);
+
     /* Generic narrow ROP results retain their bytes in big-endian VRAM. */
     qtest_memwrite(qts, IA64_RV100_FB_BASE + 0x2760,
                    (const uint8_t[]) { 0x00, 0xf0 }, 2);

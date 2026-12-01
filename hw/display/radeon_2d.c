@@ -1258,12 +1258,17 @@ static void radeon_host_data_word(RadeonState *s, uint32_t data)
         pix_count = sizeof(uint32_t) / bypp;
         stl_he_p(pix_buf, data);
         /*
-         * HOST_BIG_ENDIAN_EN: the words hold big endian pixels, which go
-         * to a big endian frame buffer in its byte order, as fills do.
-         * The HP-UX 11.31 X server (XFree86 4.2 radeon) sets it. AIX
-         * does not: it swaps with RBBM_GUICNTL instead.
+         * HOST_BIG_ENDIAN_EN, or a HOST_DATA swap in RBBM_GUICNTL: the
+         * words hold the pixels as the engine sees them, which go to memory
+         * kept in the order of its swap, as fills do. The HP-UX 11.31 X
+         * server (XFree86 4.2 radeon) sets HOST_BIG_ENDIAN_EN; ATI's Mac
+         * OS 9 driver the 16 bit RBBM_GUICNTL swap for the 16 bit textures
+         * of games (AvP). With neither, the words go to a big endian frame
+         * buffer as raw bytes: AIX has swapped them already.
          */
-        if (ctx.need_swap && (s->regs.dp_datatype & DP_HOST_BIG_ENDIAN_EN)) {
+        if (ctx.need_swap &&
+            ((s->regs.dp_datatype & DP_HOST_BIG_ENDIAN_EN) ||
+             (s->regs.rbbm_guicntl & HOST_DATA_SWAP_MASK))) {
             if (bypp == 4) {
                 stl_he_p(pix_buf, bswap32(ldl_he_p(pix_buf)));
             } else if (bypp == 2) {
