@@ -112,9 +112,18 @@ two patches.
   Radeon's 128 MB aperture with its registers and ROM after it.
 
 [firmware/openbios-agp.patch](firmware/openbios-agp.patch): the AGP bus,
-`/pci@f0000000`, and the card in its slot in the device tree; its buses
-are numbered from 0x80 inside OpenBIOS, and the `my-space` of the card's
-FCode has that bus number.
+`/pci@f0000000`, and the card in its slot in the device tree, as a Power
+Mac G4's:
+
+- OpenBIOS numbers the AGP bus 0x80, to send a cycle to the AGP bridge,
+  but the device tree numbers it 0 (`reg`, `assigned-addresses`,
+  `bus-range`, the interrupt map and the `my-space` of the card's FCode).
+  Mac OS 9 makes its own configuration cycles from `reg`, and with a bus
+  of 0x80 it sent type 1 cycles to a bus that is not there;
+- the AGP bridge function has its node, `uni-north-agp@b`, with the
+  properties of a real one: Mac OS 9 matches its `.AGP` driver to it;
+- a card in the AGP slot with an AGP capability gets `AGP_Master`, as
+  Apple's firmware gives it.
 
 ## QEMU changes
 
@@ -127,9 +136,13 @@ FCode has that bus number.
   aperture, shows the video memory too (Apple's FCode and Mac OS X put the
   frame buffer there); the display follows the swap of `CONFIG_CNTL`,
   which Mac OS X sets after the depth of a new mode.
+- `hw/display/ati.c`: on an AGP bus with a GART, as mac99's, the Rage 128
+  Pro has the real card's AGP capability (`agp=on|off|auto`).
 - `hw/display/ati_cce.c`: the CCE's PIO modes (Apple's driver uses mode
   7) and the 2D type 3 packets (`PAINT`, `PAINT_MULTI`, `BITBLT`,
-  `BITBLT_MULTI`, `TRANS_BITBLT`).
+  `BITBLT_MULTI`, `TRANS_BITBLT`, `HOSTDATA_BLT`); with AGP on, what the
+  CCE reads above the video memory comes from the AGP aperture at
+  `AGP_BASE`, through the bridge's GART.
 - `hw/display/radeon.c`: aperture 1 too, with the tiled surfaces on both;
   on the R200 family the tile mode of `SURFACE*_INFO` has R200's meaning.
 - `hw/display/radeon_2d.c`: the 2D engine starts left to right, top to
@@ -138,11 +151,19 @@ FCode has that bus number.
 
 ## Mac OS 9
 
-Mac OS 9.0.4, 9.1 and 9.2.2 boot to the Finder on the Rage 128 Pro (with
-its Mac ROM, at 800x600 in millions of colours), but the Finder then takes
-no input: ATI's 3D Accelerator (RAVE) waits in a loop on ATIResManager,
-which never registers the card, and ATI's 2D accelerator does no drawing
-after it resets the engine. With `-vga std` the same disks work.
+Mac OS 9.0.4, 9.1 and 9.2.2 boot to a Finder that takes the mouse and the
+keyboard on the Rage 128 Pro (with its Mac ROM, at 800x600 in millions of
+colours), with ATI's 2D acceleration: menus, window drags and text. The
+Rage 128 Pro needed:
+
+- Mac OS 9's `.AGP` driver: ATI's 3D Accelerator (RAVE) waits in a loop on
+  ATIResManager until the system's AGP services give it AGP memory. The
+  driver loads once the device tree shows the AGP bus as a Power Mac G4's
+  does (see the firmware above); it then sets the bridge's GART up;
+- its AGP capability, and the AGP aperture for the CCE: ATI's drivers
+  keep their indirect buffers in AGP memory and leave `PCI_GART_PAGE` and
+  `AGP_BASE` at 0 (the Power Mac's AGP aperture starts at bus address 0);
+- `HOSTDATA_BLT` in the CCE: the drivers draw text with it.
 
 On a Radeon 7000 (`radeon,model=rv100`, with its Mac ROM) Mac OS 9.0.4,
 9.1 and 9.2.2 boot to a Finder that takes the mouse and the keyboard,
@@ -160,6 +181,4 @@ the Finder on 9.2.2 too. The Radeon needed:
 
 ## Not done
 
-- The Rage 128 Pro has no AGP capability: Apple's driver runs its CCE in
-  PIO mode with a PCI GART, so it needs none.
 - Quartz Extreme needs a Radeon or a GeForce; the Rage 128 has none.

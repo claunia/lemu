@@ -34,7 +34,10 @@ Open Firmware FCode the firmware runs as a Mac does: it makes the
 ``ATY,Rage128Pd`` node, draws the console and gives Mac OS X the card's
 ``ndrv``. Mac OS X 10.3.9 runs on it with Apple's own Rage 128 drivers
 (``ATIRage128.kext`` and the ``ATY,Rage128`` ``ndrv``), with every mode
-and depth of the monitor and the hardware cursor.
+and depth of the monitor and the hardware cursor. Mac OS 9.0.4, 9.1 and
+9.2.2 run on it with ATI's 2D acceleration: their ``.AGP`` driver sets
+the AGP bridge's GART up, and ATI's drivers keep their command buffers in
+AGP memory.
 
 For a Radeon instead, give ``-vga none -device radeon,model=...``: an
 ``ati-vga`` or ``radeon`` given without a bus goes in the AGP slot too
@@ -43,7 +46,8 @@ ROM of ATI's Mac card of that model, ``ati-mac-<model>.rom``, if there
 is one (see :ref:`radeon`). ``romfile=`` gives another ROM, and an empty
 one none: the firmware then makes Apple's nodes for the card itself and
 a console in the mode of ``-g``. ``-vga std`` gives QEMU's VGA on the PCI
-bus.
+bus. Mac OS X 10.0 knows only the first Radeon (``model=r100``); Mac OS
+X 10.1 and later take the others.
 
 The firmware of ``mac99`` with a G4 is ``openbios-ppc-mac99``, OpenBIOS
 with the AGP bus in its device tree and the FCode support for ATI's
