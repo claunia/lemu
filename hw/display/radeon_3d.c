@@ -184,6 +184,9 @@
 #define RB_ROP_ENABLE           BIT(6)
 #define RB_STENCIL_ENABLE       BIT(7)
 #define RB_Z_ENABLE             BIT(8)
+#define R200_DEPTHXY_OFFSET_ENABLE BIT(9)
+#define R200_RB3D_DEPTHXY_OFFSET 0x1d60
+#define R200_FORCE_Z_DIRTY      BIT(29)
 #define RB_COLOR_FORMAT(c)      (((c) >> 10) & 0xf)
 #define R200_SEPARATE_ALPHA_ENABLE BIT(16)
 #define R200_RB3D_ABLENDCNTL    0x321c
@@ -361,6 +364,8 @@ typedef struct ATI3DCtx {
     uint32_t zmask;
     uint32_t st_ref, st_mask, st_wmask;
     float zbias_factor, zbias_const;
+    bool zcopy;                 /* the colour goes to the depth buffer too */
+    int zdx, zdy;               /* RB3D_DEPTHXY_OFFSET */
     bool ogl_center;
     bool r200;
     int units;
@@ -1777,6 +1782,15 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
         v = (v & c->planemask) | (old & ~c->planemask);
     }
     radeon_cb_store(c, off, v);
+    if (c->zcopy && x + c->zdx >= 0 && y + c->zdy >= 0) {
+        /* the depth buffer is laid out as the colour buffer it sits in */
+        off = c->zb_offset +
+              radeon_3d_tile_offset(c->zb_offset, c->cb_tile, c->zb_pitch * 4,
+                                    x + c->zdx, y + c->zdy, 4);
+        if (off + 4 <= s->vga.vram_size) {
+            radeon_cb_store(c, off, v);
+        }
+    }
 }
 
 /* Fragments */
@@ -3031,6 +3045,25 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
             /* only the 24 bit formats keep a stencil in the top byte */
             c->stencil = (c->rb3d_cntl & RB_STENCIL_ENABLE) &&
                          c->zmask == 0xffffff;
+        }
+        /*
+         * fglrx clears a 32 bit colour buffer twice as fast with the depth
+         * unit: the depth buffer at a place in the colour buffer, writes
+         * off, FORCE_Z_DIRTY and DEPTHXY_OFFSET. Each quad then fills the
+         * colour where it is drawn and where its depth goes.
+         */
+        if ((c->rb3d_cntl & (RB_Z_ENABLE | R200_DEPTHXY_OFFSET_ENABLE)) ==
+            (RB_Z_ENABLE | R200_DEPTHXY_OFFSET_ENABLE) && c->r200 &&
+            (c->zs_cntl & R200_FORCE_Z_DIRTY) &&
+            !(c->zs_cntl & ZS_Z_WRITE_ENABLE) && c->zb_bypp == 4 &&
+            c->cb_bypp == 4 && !c->cb_sys && c->zb_offset >= c->cb_offset &&
+            c->zb_offset < c->cb_offset +
+                           c->cb_pitch * 4 * (c->clip_y1 + 1)) {
+            uint32_t dxy = r3d(s, R200_RB3D_DEPTHXY_OFFSET);
+
+            c->zcopy = true;
+            c->zdx = sextract32(dxy, 0, 12);
+            c->zdy = sextract32(dxy, 16, 12);
         }
         refmask = r3d(s, R3D_STENCILREFMASK);
         c->st_ref = refmask & 0xff;
