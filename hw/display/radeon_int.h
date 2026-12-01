@@ -158,12 +158,31 @@ typedef struct RadeonCPParser {
 } RadeonCPParser;
 
 /* an indirect buffer being run */
+/* The dwords of an indirect buffer read ahead of the parser */
+#define RADEON_CP_PREFETCH 256
+
 typedef struct RadeonCPStream {
     uint32_t base;
     uint32_t pos;       /* dwords read */
     uint32_t size;
     RadeonCPParser p;
+    /* dwords from pos on, read while tlb_gen was ahead_gen */
+    uint32_t ahead[RADEON_CP_PREFETCH];
+    uint32_t ahead_pos, ahead_len, ahead_gen;
 } RadeonCPStream;
+
+/*
+ * A GPU page outside the video memory: its bus address, or for AGP the
+ * address the bridge's GART gives, in as
+ */
+#define RADEON_TLB_SIZE 64
+
+typedef struct RadeonTlbEntry {
+    uint32_t gen;
+    uint32_t page;
+    hwaddr bus;
+    AddressSpace *as;
+} RadeonTlbEntry;
 
 #define RADEON_CP_IB_DEPTH 4
 
@@ -291,6 +310,13 @@ struct RadeonState {
     /* the AGP bridge's GART: AGP transfers go through it, when there is one */
     AddressSpace agp_as;
     bool agp_gart;
+    /*
+     * Where GPU pages outside the video memory are, through the PCI GART
+     * or the AGP bridge's GART: tlb_gen tags the entries that are valid,
+     * and goes up when the guest runs again (radeon_tlb_flush)
+     */
+    uint32_t tlb_gen;
+    RadeonTlbEntry tlb[RADEON_TLB_SIZE];
     bool default_rom;
     uint16_t cursor_size;
     uint32_t cursor_offset;
@@ -378,6 +404,7 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d,
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
                 bool write);
 bool radeon_gpu_in_aperture(RadeonState *s, uint32_t addr);
+void radeon_tlb_flush(RadeonState *s);
 bool radeon_3d_mm_read(RadeonState *s, hwaddr addr, unsigned size,
                        uint32_t *val);
 bool radeon_3d_mm_write(RadeonState *s, hwaddr addr, uint32_t data,

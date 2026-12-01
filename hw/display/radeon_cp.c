@@ -160,32 +160,91 @@ bool radeon_gpu_vram_offset(RadeonState *s, uint32_t gpu_addr, uint32_t *off)
 }
 
 /*
- * Where a bus address goes: through the AGP bridge's GART for an AGP
- * transfer when the card is on an AGP bus, onto the PCI bus otherwise.
+ * The translations of GPU pages outside the video memory hold while the
+ * guest does not run: it can rewrite a GART table, or the registers that
+ * place it, only between the device's callbacks (MMIO, which a packet's
+ * register writes do not count as, and the CP's timer). Each callback that
+ * the guest's CPU starts begins with no translations, so the GART table is
+ * read once a page, not once an access.
  */
-static AddressSpace *radeon_bus_as(RadeonState *s, bool agp)
+void radeon_tlb_flush(RadeonState *s)
 {
-    return agp && s->agp_gart ? &s->agp_as : pci_get_address_space(&s->dev);
+    if (!++s->tlb_gen) {
+        memset(s->tlb, 0, sizeof(s->tlb));
+        s->tlb_gen = 1;
+    }
+}
+
+static RadeonTlbEntry *radeon_tlb_lookup(RadeonState *s, uint32_t page)
+{
+    RadeonTlbEntry *e = &s->tlb[page % RADEON_TLB_SIZE];
+
+    return e->gen == s->tlb_gen && e->page == page ? e : NULL;
+}
+
+static void radeon_tlb_fill(RadeonState *s, uint32_t page, hwaddr bus,
+                            AddressSpace *as)
+{
+    RadeonTlbEntry *e = &s->tlb[page % RADEON_TLB_SIZE];
+
+    e->gen = s->tlb_gen;
+    e->page = page;
+    e->bus = bus;
+    e->as = as;
 }
 
 /*
- * Translate one GPU address to either a VRAM offset or a bus address.
- * Returns the number of bytes up to the end of the page, 0 if unmapped.
+ * The page of an AGP transfer at bus address bus: through the AGP
+ * bridge's GART when the card is on an AGP bus, onto the PCI bus otherwise.
+ * Returns false if the GART leaves the page out.
+ */
+static bool radeon_agp_page(RadeonState *s, hwaddr bus, hwaddr *out,
+                            AddressSpace **as)
+{
+    IOMMUTLBEntry e;
+
+    if (!s->agp_gart) {
+        *out = bus & ~(hwaddr)(ATI_GPU_PAGE - 1);
+        *as = pci_get_address_space(&s->dev);
+        return true;
+    }
+    e = address_space_get_iotlb_entry(&s->agp_as, bus, false,
+                                      MEMTXATTRS_UNSPECIFIED);
+    if (e.perm == IOMMU_NONE || !e.target_as) {
+        return false;
+    }
+    *out = (e.translated_addr & ~e.addr_mask) |
+           (bus & e.addr_mask & ~(hwaddr)(ATI_GPU_PAGE - 1));
+    *as = e.target_as;
+    return true;
+}
+
+/*
+ * Translate one GPU address to either a VRAM offset (*as NULL) or an
+ * address in the address space *as. Returns the number of bytes up to the
+ * end of the page, 0 if unmapped.
  */
 static uint32_t radeon_gpu_translate(RadeonState *s, uint32_t addr,
-                                  bool *is_vram, dma_addr_t *out,
-                                  bool *is_agp)
+                                     dma_addr_t *out, AddressSpace **as)
 {
-    uint32_t start;
-    uint32_t left = ATI_GPU_PAGE - (addr & (ATI_GPU_PAGE - 1));
+    uint32_t start, page = addr / ATI_GPU_PAGE;
+    uint32_t off = addr & (ATI_GPU_PAGE - 1);
+    uint32_t left = ATI_GPU_PAGE - off;
+    RadeonTlbEntry *e;
+    hwaddr bus;
 
-    *is_agp = false;
+    *as = NULL;
     if (radeon_range(radeon_mc_fb_location(s), addr, &start)) {
-        *is_vram = true;
         *out = radeon_vram_wrap(s, addr - start);
         if (*out >= s->vga.vram_size) {
             return 0;
         }
+        return left;
+    }
+    e = radeon_tlb_lookup(s, page);
+    if (e) {
+        *out = e->bus | off;
+        *as = e->as;
         return left;
     }
     if ((s->cp.aic_cntl & AIC_GART_EN) &&
@@ -206,31 +265,41 @@ static uint32_t radeon_gpu_translate(RadeonState *s, uint32_t addr,
         if (!(ent & ~(ATI_GPU_PAGE - 1))) {
             return 0;
         }
-        *is_vram = false;
-        *out = (ent & ~(ATI_GPU_PAGE - 1)) | (addr & (ATI_GPU_PAGE - 1));
-        return left;
-    }
-    if (radeon_range(s->cp.mc_agp_location, addr, &start)) {
-        *is_vram = false;
-        *is_agp = true;
-        *out = s->cp.agp_base + (addr - start);
-        return left;
-    }
-    /*
-     * Until a driver places the frame buffer, the video memory is also
-     * seen from GPU address 0, as the 2D engine sees it (radeon_fb_offset).
-     */
-    if (!s->cp.mc_fb_location_set && addr < s->vga.vram_size) {
-        *is_vram = true;
+        bus = ent & ~(ATI_GPU_PAGE - 1);
+        *as = pci_get_address_space(&s->dev);
+    } else if (radeon_range(s->cp.mc_agp_location, addr, &start)) {
+        /* the AGP aperture's pages are those of AGP_BASE */
+        bus = s->cp.agp_base + (addr - start);
+        if (s->cp.agp_base & (ATI_GPU_PAGE - 1)) {
+            /* AGP_BASE off a page: no translation to keep */
+            if (!radeon_agp_page(s, bus, out, as)) {
+                return 0;
+            }
+            *out |= bus & (ATI_GPU_PAGE - 1);
+            return MIN(left, ATI_GPU_PAGE - (bus & (ATI_GPU_PAGE - 1)));
+        }
+        if (!radeon_agp_page(s, bus & ~(hwaddr)(ATI_GPU_PAGE - 1), &bus,
+                             as)) {
+            return 0;
+        }
+    } else if (!s->cp.mc_fb_location_set && addr < s->vga.vram_size) {
+        /*
+         * Until a driver places the frame buffer, the video memory is also
+         * seen from GPU address 0, as the 2D engine sees it
+         * (radeon_fb_offset).
+         */
         *out = addr;
         return MIN(left, s->vga.vram_size - addr);
-    }
-    if (s->cp.aic_cntl & AIC_DIS_OUT_OF_GART) {
+    } else if (s->cp.aic_cntl & AIC_DIS_OUT_OF_GART) {
         return 0;
+    } else {
+        /* anything else is a PCI bus address */
+        *out = addr;
+        *as = pci_get_address_space(&s->dev);
+        return left;
     }
-    /* anything else is a PCI bus address */
-    *is_vram = false;
-    *out = addr;
+    radeon_tlb_fill(s, page, bus, *as);
+    *out = bus | off;
     return left;
 }
 
@@ -268,17 +337,17 @@ bool radeon_gpu_mapped(RadeonState *s, uint32_t addr, uint32_t len,
                        bool write)
 {
     while (len) {
-        bool vram, agp;
+        AddressSpace *as;
         dma_addr_t a;
-        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a, &agp);
+        uint32_t n = radeon_gpu_translate(s, addr, &a, &as);
 
         if (!n) {
             return false;
         }
         n = MIN(n, len);
-        if (vram ? n > s->vga.vram_size - a :
-            !address_space_access_valid(radeon_bus_as(s, agp), a, n,
-                                        write, MEMTXATTRS_UNSPECIFIED)) {
+        if (!as ? n > s->vga.vram_size - a :
+            !address_space_access_valid(as, a, n, write,
+                                        MEMTXATTRS_UNSPECIFIED)) {
             return false;
         }
         if ((uint64_t)addr + n > UINT32_MAX + UINT64_C(1)) {
@@ -306,9 +375,9 @@ bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
     uint8_t *p = buf;
 
     while (len) {
-        bool vram, agp;
+        AddressSpace *as;
         dma_addr_t a;
-        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a, &agp);
+        uint32_t n = radeon_gpu_translate(s, addr, &a, &as);
 
         if (!n) {
             qemu_log_mask(LOG_GUEST_ERROR,
@@ -320,7 +389,7 @@ bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
             return false;
         }
         n = MIN(n, len);
-        if (vram) {
+        if (!as) {
             n = MIN(n, s->vga.vram_size - a);
             if (write) {
                 memcpy(s->vga.vram_ptr + a, p, n);
@@ -328,13 +397,10 @@ bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
             } else {
                 memcpy(p, s->vga.vram_ptr + a, n);
             }
-        } else if (agp && s->agp_gart ?
-                   address_space_rw(&s->agp_as, a, MEMTXATTRS_UNSPECIFIED,
-                                    p, n, write) != MEMTX_OK :
-                   pci_dma_rw(&s->dev, a, p, n,
-                              write ? DMA_DIRECTION_FROM_DEVICE :
-                                      DMA_DIRECTION_TO_DEVICE,
-                              MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+        } else if (dma_memory_rw(as, a, p, n,
+                                 write ? DMA_DIRECTION_FROM_DEVICE :
+                                         DMA_DIRECTION_TO_DEVICE,
+                                 MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "radeon_cp: bus address 0x%" PRIx64
                           " (GPU 0x%08x) failed\n", (uint64_t)a, addr);
@@ -1273,16 +1339,28 @@ static bool radeon_cp_fetch(RadeonState *s)
         trace_radeon_cp_ring(s->cp.rb_rptr, wptr);
     }
     while (s->cp.rb_rptr != wptr && s->cp.fifo_count < CP_FIFO_DWORDS) {
+        /* as many as there are up to the end of the ring, or of the page */
+        uint32_t addr = s->cp.rb_base + s->cp.rb_rptr * 4;
+        uint32_t k = s->cp.rb_rptr < wptr ? wptr - s->cp.rb_rptr :
+                                            n - s->cp.rb_rptr;
+        uint32_t buf[RADEON_CP_PREFETCH];
+
+        k = MIN(k, CP_FIFO_DWORDS - s->cp.fifo_count);
+        k = MIN(k, RADEON_CP_PREFETCH);
+        k = MIN(k, (ATI_GPU_PAGE - (addr & (ATI_GPU_PAGE - 1))) / 4);
+        k = MAX(k, 1);
         moved = true;
-        if (!radeon_gpu_rw(s, s->cp.rb_base + s->cp.rb_rptr * 4, &dw, 4,
-                           false)) {
+        if (!radeon_gpu_rw(s, addr, buf, k * 4, false)) {
             s->cp.rb_rptr = wptr;
             break;
         }
-        s->cp.fifo[(s->cp.fifo_rd + s->cp.fifo_count) % CP_FIFO_DWORDS] =
-            radeon_cp_swap(le32_to_cpu(dw), RB_SWAP(s->cp.rb_cntl));
-        s->cp.fifo_count++;
-        s->cp.rb_rptr = (s->cp.rb_rptr + 1) & mask;
+        for (uint32_t i = 0; i < k; i++) {
+            dw = buf[i];
+            s->cp.fifo[(s->cp.fifo_rd + s->cp.fifo_count) % CP_FIFO_DWORDS] =
+                radeon_cp_swap(le32_to_cpu(dw), RB_SWAP(s->cp.rb_cntl));
+            s->cp.fifo_count++;
+        }
+        s->cp.rb_rptr = (s->cp.rb_rptr + k) & mask;
     }
     if (moved) {
         radeon_cp_writeback_rptr(s);
@@ -1340,6 +1418,36 @@ static bool radeon_cp_exec(RadeonState *s, RadeonCPParser *p, bool budget)
     return true;
 }
 
+/*
+ * The next dword of an indirect buffer. They are read ahead up to the end
+ * of the GPU page, as many at a time as fit, while the guest does not run.
+ */
+static bool radeon_cp_ib_dword(RadeonState *s, RadeonCPStream *st,
+                               uint32_t *dw)
+{
+    uint32_t i = st->pos - st->ahead_pos;
+
+    if (st->ahead_gen != s->tlb_gen || st->pos < st->ahead_pos ||
+        i >= st->ahead_len) {
+        uint32_t addr = st->base + st->pos * 4;
+        uint32_t n = MIN(st->size - st->pos, RADEON_CP_PREFETCH);
+
+        n = MIN(n, (ATI_GPU_PAGE - (addr & (ATI_GPU_PAGE - 1))) / 4);
+        n = MAX(n, 1);
+        st->ahead_len = 0;
+        if (!radeon_gpu_rw(s, addr, st->ahead, n * 4, false)) {
+            return false;
+        }
+        st->ahead_pos = st->pos;
+        st->ahead_len = n;
+        st->ahead_gen = s->tlb_gen;
+        i = 0;
+    }
+    *dw = st->ahead[i];
+    st->pos++;
+    return true;
+}
+
 /* Runs the indirect buffers and the ring, a slice at a time with budget */
 static void radeon_cp_run(RadeonState *s, bool budget)
 {
@@ -1378,11 +1486,10 @@ static void radeon_cp_run(RadeonState *s, bool budget)
                 radeon_cp_pause(s);
                 break;
             }
-            if (!radeon_gpu_rw(s, st->base + st->pos * 4, &dw, 4, false)) {
+            if (!radeon_cp_ib_dword(s, st, &dw)) {
                 radeon_cp_abort(s);
                 continue;
             }
-            st->pos++;
             dw = radeon_cp_swap(le32_to_cpu(dw), RB_SWAP(s->cp.rb_cntl));
         } else {
             p = &s->cp.ring;
@@ -1415,6 +1522,8 @@ static void radeon_cp_resume(void *opaque)
     MemReentrancyGuard *guard = &DEVICE(s)->mem_reentrancy_guard;
     bool engaged = guard->engaged_in_io;
 
+    /* the guest ran since the last slice */
+    radeon_tlb_flush(s);
     /* the CP writes memory by DMA, which must not come back to our MMIO */
     guard->engaged_in_io = true;
     radeon_cp_run(s, true);
@@ -1458,6 +1567,7 @@ static void radeon_cp_start_ib(RadeonState *s)
     st = &s->cp.ibs[s->cp.ib_depth++];
     st->base = s->cp.ib_base & ~3;
     st->pos = 0;
+    st->ahead_len = 0;
     st->size = size;
     radeon_cp_parser_reset(&st->p);
     /* from a packet, the engine goes on with it; from the CPU, start it */
@@ -1607,6 +1717,18 @@ bool radeon_cp_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
         /* and an indirect buffer that one of them started */
         radeon_cp_drain(s);
         return true;
+    }
+    switch (addr) {
+    case RADEON_MC_FB_LOCATION:
+    case RADEON_MC_AGP_LOCATION:
+    case RADEON_AGP_BASE:
+    case RADEON_AIC_CNTL:
+    case RADEON_AIC_PT_BASE:
+    case RADEON_AIC_LO_ADDR:
+    case RADEON_AIC_HI_ADDR:
+        /* the apertures or the GART move */
+        radeon_tlb_flush(s);
+        break;
     }
     switch (addr) {
     case RADEON_MC_FB_LOCATION:
@@ -1809,6 +1931,7 @@ static int radeon_cp_post_load(void *opaque, int version_id)
 {
     RadeonState *s = opaque;
 
+    radeon_tlb_flush(s);
     if (s->cp.ib_depth < 0 || s->cp.ib_depth > RADEON_CP_IB_DEPTH) {
         return -EINVAL;
     }
@@ -1899,6 +2022,7 @@ void radeon_cp_reset(RadeonState *s)
     s->cp.resume = resume;
     /* no AGP aperture (start above end) */
     s->cp.mc_agp_location = 0x0000ffff;
+    radeon_tlb_flush(s);
 }
 
 void radeon_cp_init(RadeonState *s)
@@ -1910,6 +2034,7 @@ void radeon_cp_init(RadeonState *s)
     }
     s->cp.fifo = g_new0(uint32_t, CP_FIFO_DWORDS);
     s->cp.resume = timer_new_ns(QEMU_CLOCK_VIRTUAL, radeon_cp_resume, s);
+    radeon_tlb_flush(s);
 }
 
 void radeon_cp_exit(RadeonState *s)
