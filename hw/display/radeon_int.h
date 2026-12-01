@@ -277,7 +277,11 @@ struct RadeonState {
     uint8_t mode;
     uint8_t use_pixman;
     bool cursor_guest_mode;
+    OnOffAuto agp_mode;         /* the agp property: auto on an AGP bus */
     bool agp;
+    /* the AGP bridge's GART: AGP transfers go through it, when there is one */
+    AddressSpace agp_as;
+    bool agp_gart;
     bool default_rom;
     uint16_t cursor_size;
     uint32_t cursor_offset;
