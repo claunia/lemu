@@ -61,6 +61,7 @@
 #define CONFIG_REG_APER_SIZE                    0x0110
 #define HOST_PATH_CNTL                          0x0130
 #define MEM_CNTL                                0x0140
+#define   MEM_NUM_CHANNELS                        BIT(0)
 #define MC_FB_LOCATION                          0x0148
 #define MC_AGP_LOCATION                         0x014C
 #define MC_STATUS                               0x0150

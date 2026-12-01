@@ -1681,11 +1681,41 @@ static uint32_t radeon_dac_read(RadeonState *s)
     return value;
 }
 
-/* where MM_DATA reaches the video memory, wrapping around its end */
+/*
+ * The R100, RV200, R200, RV250 and RV280 have a 128-bit memory bus of two
+ * channels, and each channel holds half of the video memory; the others
+ * have one channel, or the memory of the host.
+ */
+static bool radeon_two_channels(RadeonState *s)
+{
+    switch (s->chip->family) {
+    case RADEON_R100:
+    case RADEON_RV200:
+    case RADEON_R200:
+    case RADEON_RV250:
+    case RADEON_RV280:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Where MM_DATA reaches the video memory, wrapping around its end. With
+ * MEM_CNTL set to one channel of two, only that channel's half answers:
+ * the Open Firmware of ATI's Mac cards sizes each channel that way and adds
+ * the two, and put its second head past the end of a 64 MB card when both
+ * channels seemed to hold all of it.
+ */
 static uint32_t radeon_mm_vram_offset(RadeonState *s, hwaddr addr)
 {
-    return ((s->regs.mm_index & ~BIT(31)) + addr - MM_DATA) &
-           (s->vga.vram_size - 1);
+    uint32_t span = s->vga.vram_size;
+
+    if (radeon_two_channels(s) &&
+        !(s->mmregs[MEM_CNTL / 4] & MEM_NUM_CHANNELS)) {
+        span /= 2;
+    }
+    return ((s->regs.mm_index & ~BIT(31)) + addr - MM_DATA) & (span - 1);
 }
 
 /* DP_CNTL_XDIR_YDIR_YMAJOR: the direction bits of DP_CNTL elsewhere */
@@ -3360,6 +3390,10 @@ static void radeon_vga_reset(DeviceState *dev)
      */
     memset(s->mmregs, 0, memory_region_size(&s->mm));
     memset(s->regs.bios_scratch, 0, sizeof(s->regs.bios_scratch));
+    /* the video BIOS leaves a two-channel card using both channels */
+    if (radeon_two_channels(s)) {
+        s->mmregs[MEM_CNTL / 4] = MEM_NUM_CHANNELS;
+    }
     /*
      * ATI's video BIOS leaves its segment in BIOS_1_SCRATCH when it starts,
      * and ATI2VXAG.VXD of Windows 98 reads the ROM's tables there. QEMU's
