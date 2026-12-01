@@ -1089,7 +1089,14 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     t->block = t->fmt == 12 ? 8 : t->fmt == 14 || t->fmt == 15 ? 16 : 0;
     t->route = c->r200 ? MIN((fmt >> 24) & 7, ATI_3D_UNITS - 1) : n;
     t->swap = offset & 3;
-    t->tile = !radeon_3d_tiling(s) ? 0 : (offset >> 2) & 7;
+    /*
+     * Only the video memory is tiled: a texture in AGP or GART memory is
+     * linear whatever its offset says. ATI's Windows 98 driver gives the
+     * tiling bits of the video memory ones to those too (MDK2's font on
+     * the 440BX), and read tiled they came out as noise.
+     */
+    t->tile = !radeon_3d_tiling(s) ||
+              radeon_gpu_in_aperture(s, addr) ? 0 : (offset >> 2) & 7;
     /* the rows of the last tiles, which the texture takes all of */
     t->tile_rows = t->tile & 1 ? 16 : t->tile ? 4 : 1;
     if (fmt & TXF_NON_POWER2) {
