@@ -20,7 +20,12 @@
 #define CSQ_APER_PRIMARY    0x1000
 #define DST_X_Y             0x1594
 #define DP_CNTL             0x16c0
+#define DEFAULT_SC_BOTTOM_RIGHT 0x16e8
 #define PP_CNTL             0x1c38
+
+#define GMC_SRC_PITCH_OFFSET 0x00000001
+#define GMC_DST_PITCH_OFFSET 0x00000002
+#define GMC_DST_CLIP        0x00000008
 
 #define PLL_WR_EN           0x80
 #define PPLL_REF_DIV        0x03
@@ -601,6 +606,75 @@ static void test_migration(const void *data)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/*
+ * A CNTL_BITBLT packet gives top left corners and picks its own directions:
+ * a source and a destination that overlap copy as a whole, whatever
+ * DP_CNTL says. ATI's Windows 98 driver moves windows so, with DP_CNTL
+ * left to right and top to bottom; a window moved down and right left a
+ * copy of its corner inside itself. DP_CNTL keeps what was written.
+ */
+#define BLT_PITCH       64      /* pixels */
+#define BLT_SIZE        32      /* the square that is drawn first */
+#define CP3_CNTL_BITBLT 0x92
+
+static uint32_t blt_pixel(int x, int y)
+{
+    return 0xff000000 | y << 8 | x;
+}
+
+static void blt_overlap(Ctx *t, QPCIBar fb, int sx, int sy, int dx, int dy,
+                        int w, int h)
+{
+    const uint32_t pkt[] = {
+        0xc0000000 | 7 << 16 | CP3_CNTL_BITBLT << 8,
+        /* both pitch offsets and the scissor, no brush, SRCCOPY, 32 bit */
+        0x72cc36f0 | GMC_SRC_PITCH_OFFSET | GMC_DST_PITCH_OFFSET |
+        GMC_DST_CLIP,
+        (BLT_PITCH * 4 / 64) << 22, (BLT_PITCH * 4 / 64) << 22,
+        0, BLT_SIZE << 16 | BLT_SIZE,
+        sx << 16 | sy, dx << 16 | dy, w << 16 | h,
+    };
+
+    for (int y = 0; y < BLT_SIZE; y++) {
+        for (int x = 0; x < BLT_SIZE; x++) {
+            fbw(t, fb, (y * BLT_PITCH + x) * 4, blt_pixel(x, y));
+        }
+    }
+    reg(t, DP_CNTL, 3);
+    for (int i = 0; i < ARRAY_SIZE(pkt); i++) {
+        reg(t, CSQ_APER_PRIMARY, pkt[i]);
+    }
+    for (int y = 0; y < BLT_SIZE; y++) {
+        for (int x = 0; x < BLT_SIZE; x++) {
+            bool in = x >= dx && x < dx + w && y >= dy && y < dy + h;
+            uint32_t want = in ? blt_pixel(x - dx + sx, y - dy + sy) :
+                                 blt_pixel(x, y);
+
+            g_assert_cmphex(fbr(t, fb, (y * BLT_PITCH + x) * 4), ==, want);
+        }
+    }
+    g_assert_cmphex(rd(t, DP_CNTL) & 3, ==, 3);
+}
+
+static void test_bitblt_overlap(void)
+{
+    QPCIBar fb;
+    Ctx t;
+
+    for (int i = 0; i < ARRAY_SIZE(models); i++) {
+        start(&t, models[i]);
+        fb = qpci_iomap(t.dev, 0, NULL);
+        reg(&t, MC_FB_LOCATION, 0x00ff0000);
+        /* the source scissor that DP_GUI_MASTER_CNTL takes */
+        reg(&t, DEFAULT_SC_BOTTOM_RIGHT, BLT_SIZE << 16 | BLT_SIZE);
+        blt_overlap(&t, fb, 4, 4, 9, 11, 16, 16);   /* down and right */
+        blt_overlap(&t, fb, 9, 11, 4, 4, 16, 16);   /* up and left */
+        blt_overlap(&t, fb, 4, 6, 10, 6, 16, 8);    /* right on its rows */
+        blt_overlap(&t, fb, 12, 4, 4, 9, 16, 16);   /* down and left */
+        stop(&t);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -612,6 +686,7 @@ int main(int argc, char **argv)
     qtest_add_func("/radeon/csq-recursion", test_csq_recursion);
     qtest_add_func("/radeon/vblank", test_vblank);
     qtest_add_func("/radeon/dst-x-y", test_dst_x_y);
+    qtest_add_func("/radeon/bitblt-overlap", test_bitblt_overlap);
     qtest_add_data_func("/radeon/rv100/migration", "rv100", test_migration);
     qtest_add_data_func("/radeon/rv280/migration", "rv280", test_migration);
     return g_test_run();

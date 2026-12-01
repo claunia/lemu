@@ -2559,8 +2559,8 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
          * it (AmigaOS 4.1 does). ATI's Mac OS X Radeon 7000 driver clears
          * DP_CNTL once and then blits from the top left corner with it.
          * The driver writes it so through the CP too. The CP's type 3 2D
-         * packets keep the directions: they give the first corner in
-         * DP_CNTL's directions.
+         * packets give top left corners and set the directions themselves
+         * (radeon_cp.c).
          */
         if (!s->cp.in_pkt3) {
             s->regs.dp_cntl |= DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
