@@ -14,9 +14,11 @@
 #include "qemu/log.h"
 #include "ati_int.h"
 #include "ati_regs.h"
+#include "trace.h"
 
 #define CCE_GART_BASE (32 * MiB)
 #define CCE_GART_SIZE (32 * MiB)
+#define CCE_AGP_SIZE (256 * MiB)    /* the largest AGP_CNTL aperture */
 #define CCE_MAX_WORDS (1U << 20)
 #define CCE_MAX_BLIT_WORK (2ULL * ATI_2D_MAX_PIXELS)
 #define CCE_SLICE_DELAY_NS 1000
@@ -26,6 +28,8 @@ static uint32_t *cce_register(ATICCEState *c, hwaddr addr)
 {
     switch (addr) {
     case PCI_GART_PAGE: return &c->pci_gart_page;
+    case AGP_BASE: return &c->agp_base;
+    case AGP_CNTL: return &c->agp_cntl;
     case PM4_BUFFER_OFFSET: return &c->buffer_offset;
     case PM4_BUFFER_CNTL: return &c->buffer_cntl;
     case PM4_BUFFER_WM_CNTL: return &c->buffer_wm_cntl;
@@ -95,7 +99,45 @@ bool ati_cce_consume_work(ATIVGAState *s, uint64_t work, bool blit)
     return true;
 }
 
+/* AGP is on: a driver set AGP_ENABLE in the card's AGP command register */
+static bool ati_agp_enabled(ATIVGAState *s)
+{
+    return s->agp && (pci_get_long(s->dev.config + ATI_AGP_CAP +
+                                   PCI_AGP_COMMAND) & PCI_AGP_COMMAND_AGP);
+}
+
+/*
+ * A dword of the AGP aperture, at bus address bus: through the AGP bridge's
+ * GART when the card is on an AGP bus with one, onto the bus otherwise
+ */
+static bool cce_agp_read(ATIVGAState *s, hwaddr bus, uint32_t *value)
+{
+    uint32_t raw;
+
+    if (s->agp_gart) {
+        if (address_space_read(&s->agp_as, bus, MEMTXATTRS_UNSPECIFIED,
+                               &raw, sizeof(raw)) != MEMTX_OK) {
+            return false;
+        }
+    } else if (pci_dma_read(&s->dev, bus, &raw, sizeof(raw)) != MEMTX_OK) {
+        return false;
+    }
+    *value = le32_to_cpu(raw);
+    return true;
+}
+
+static bool cce_read_word_at(ATIVGAState *s, uint64_t addr, uint32_t *value);
+
+/* a dword of a command stream, at card address addr */
 static bool cce_read_word(ATIVGAState *s, uint64_t addr, uint32_t *value)
+{
+    bool ok = cce_read_word_at(s, addr, value);
+
+    trace_ati_cce_read(addr, ok, ok ? *value : 0);
+    return ok;
+}
+
+static bool cce_read_word_at(ATIVGAState *s, uint64_t addr, uint32_t *value)
 {
     uint32_t entry, raw;
     uint64_t table;
@@ -110,8 +152,22 @@ static bool cce_read_word(ATIVGAState *s, uint64_t addr, uint32_t *value)
         *value = ldl_le_p(s->vga.vram_ptr + addr);
         return true;
     }
-    if (addr >= CCE_GART_BASE + CCE_GART_SIZE ||
-        (s->cce.pci_gart_page & 1)) {
+    if ((s->cce.pci_gart_page & 1) || ati_agp_enabled(s)) {
+        /*
+         * With AGP on, or the PCI GART off, what the card has above its
+         * video memory is the AGP aperture from AGP_BASE, as the r128
+         * drivers lay it out. ATI's Mac OS 9 drivers keep their indirect
+         * buffers there once the system's AGP services give them AGP
+         * memory, and leave PCI_GART_PAGE and AGP_BASE at 0: the Power
+         * Mac's AGP aperture starts at bus address 0.
+         */
+        if (!s->agp || addr >= CCE_GART_BASE + CCE_AGP_SIZE) {
+            return false;
+        }
+        return cce_agp_read(s, (hwaddr)s->cce.agp_base +
+                               (addr - CCE_GART_BASE), value);
+    }
+    if (addr >= CCE_GART_BASE + CCE_GART_SIZE) {
         return false;
     }
     addr -= CCE_GART_BASE;
@@ -155,6 +211,7 @@ static unsigned int cce_packet_count(uint32_t header)
 #define CP3_NOP                 0x10
 #define CP3_CNTL_PAINT          0x91
 #define CP3_CNTL_BITBLT         0x92
+#define CP3_CNTL_HOSTDATA_BLT   0x94
 #define CP3_CNTL_PAINT_MULTI    0x9a
 #define CP3_CNTL_BITBLT_MULTI   0x9b
 #define CP3_CNTL_TRANS_BITBLT   0x9c
@@ -174,6 +231,8 @@ static bool cce_pkt3_known(uint32_t header)
     case CP3_CNTL_BITBLT_MULTI:
     case CP3_CNTL_TRANS_BITBLT:
         return cce_packet_count(header) <= ATI_CCE_PKT3_MAX;
+    case CP3_CNTL_HOSTDATA_BLT:
+        return true;    /* its data goes to the blit as it comes */
     default:
         return false;
     }
@@ -390,6 +449,42 @@ static void cce_bitblt(ATIVGAState *s, uint8_t op, const uint32_t *d,
     }
 }
 
+/*
+ * A dword of a CNTL_HOSTDATA_BLT packet: the settings, the source's
+ * foreground and background colours, the destination's Y:X and H:W and a
+ * count of the data dwords, as the Linux radeon driver lays it out; then
+ * the data, which goes to the host data blit that the destination starts.
+ * ATI's Mac OS 9 drivers draw their text with it.
+ */
+static void cce_hostdata_word(ATIVGAState *s, uint32_t n, uint32_t index,
+                              uint32_t value)
+{
+    ATICCEState *c = &s->cce;
+    uint32_t st, hdr;
+
+    if (index < ATI_CCE_PKT3_MAX) {
+        c->pkt3[index] = value;
+    }
+    st = cce_settings_dwords(c->pkt3, 1);
+    hdr = st + 5;
+    if (!st || hdr >= ATI_CCE_PKT3_MAX || hdr > n) {
+        return;
+    }
+    if (index + 1 == hdr) {
+        const uint32_t *d = c->pkt3 + st;
+        uint32_t xy = (d[2] & 0xffff) << 16 | d[2] >> 16;
+        uint32_t wh = (d[3] & 0xffff) << 16 | d[3] >> 16;
+
+        cce_settings_apply(s, c->pkt3);
+        ati_mmio_write(s, DP_SRC_FRGD_CLR, d[0], 4);
+        ati_mmio_write(s, DP_SRC_BKGD_CLR, d[1], 4);
+        ati_mmio_write(s, DST_X_Y, cce_xy(s, xy, wh), 4);
+        ati_mmio_write(s, DST_WIDTH_HEIGHT, wh, 4);
+    } else if (index >= hdr) {
+        ati_host_data_write(s, value, index + 1 == n);
+    }
+}
+
 /* a dword of a type 3 packet; the packet runs after its last one */
 static void cce_pkt3_word(ATIVGAState *s, uint32_t header, uint32_t index,
                           uint32_t value)
@@ -398,6 +493,10 @@ static void cce_pkt3_word(ATIVGAState *s, uint32_t header, uint32_t index,
     uint32_t n = cce_packet_count(header);
     uint8_t op = extract32(header, 8, 8);
 
+    if (op == CP3_CNTL_HOSTDATA_BLT) {
+        cce_hostdata_word(s, n, index, value);
+        return;
+    }
     if (index >= ATI_CCE_PKT3_MAX) {
         return;
     }
@@ -862,6 +961,25 @@ static const VMStateDescription vmstate_ati_cce_stream = {
     },
 };
 
+static bool ati_cce_agp_needed(void *opaque)
+{
+    ATICCEState *c = opaque;
+
+    return c->agp_base || c->agp_cntl;
+}
+
+static const VMStateDescription vmstate_ati_cce_agp = {
+    .name = "ati-vga/cce/agp",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ati_cce_agp_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(agp_base, ATICCEState),
+        VMSTATE_UINT32(agp_cntl, ATICCEState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 const VMStateDescription vmstate_ati_cce = {
     .name = "ati-vga/cce",
     .version_id = 1,
@@ -888,5 +1006,9 @@ const VMStateDescription vmstate_ati_cce = {
         VMSTATE_UINT32(pio_index, ATICCEState),
         VMSTATE_UINT32_ARRAY(pkt3, ATICCEState, ATI_CCE_PKT3_MAX),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_ati_cce_agp,
+        NULL
     },
 };

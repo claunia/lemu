@@ -2427,6 +2427,42 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
     pci_register_bar(dev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mm);
 
+    /*
+     * On an AGP bus, such as mac99's, the card is an AGP one unless
+     * agp=off: the Rage 128 Pro's AGP capability, at 0x50 as on the real
+     * card, and the bridge's GART (its "agp-aperture" link) for its AGP
+     * transfers. Mac OS 9's ATI drivers take the AGP memory of an AGP card
+     * from the system's AGP services.
+     */
+    {
+        Object *host = OBJECT(BUS(pci_get_bus(dev))->parent);
+        Object *gart = object_property_get_link(host, "agp-aperture", NULL);
+
+        s->agp = s->agp_mode == ON_OFF_AUTO_ON ||
+                 (s->agp_mode == ON_OFF_AUTO_AUTO && gart);
+        if (s->agp && gart) {
+            address_space_init(&s->agp_as, MEMORY_REGION(gart), "ati-agp");
+            s->agp_gart = true;
+        }
+    }
+    if (s->agp) {
+        int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, ATI_AGP_CAP,
+                                     PCI_AGP_SIZEOF, errp);
+        if (cap < 0) {
+            return;
+        }
+        /* AGP 2.0: 1x, 2x and 4x, side band addressing, 32 requests */
+        pci_set_byte(dev->config + cap + PCI_AGP_VERSION, 0x20);
+        pci_set_long(dev->config + cap + PCI_AGP_STATUS,
+                     (31u << 24) | PCI_AGP_STATUS_SBA | PCI_AGP_STATUS_RATE4 |
+                     PCI_AGP_STATUS_RATE2 | PCI_AGP_STATUS_RATE1);
+        pci_set_long(dev->wmask + cap + PCI_AGP_COMMAND,
+                     PCI_AGP_COMMAND_RQ_MASK | PCI_AGP_COMMAND_SBA |
+                     PCI_AGP_COMMAND_AGP | PCI_AGP_COMMAND_FW |
+                     PCI_AGP_COMMAND_RATE4 | PCI_AGP_COMMAND_RATE2 |
+                     PCI_AGP_COMMAND_RATE1);
+    }
+
     /* Primary CRTC, software and GUI-idle interrupt sources are modeled. */
     dev->config[PCI_INTERRUPT_PIN] = 1;
     timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, ati_crtc_event, s);
@@ -2474,6 +2510,11 @@ static void ati_vga_reset(DeviceState *dev)
     s->regs.gpio_monid = BIT(9) | BIT(10);
     ati_cursor_commit(s);
     ati_vga_update_irq(s);
+
+    /* a reset turns AGP off until a driver enables it again */
+    if (s->agp) {
+        pci_set_long(s->dev.config + ATI_AGP_CAP + PCI_AGP_COMMAND, 0);
+    }
 
     /* reset vga */
     vga_common_reset(&s->vga);
@@ -2524,6 +2565,7 @@ static const Property ati_vga_properties[] = {
     /* this is a debug option, prefer PROP_UINT over PROP_BIT for simplicity */
     DEFINE_PROP_UINT8("x-pixman", ATIVGAState, use_pixman, DEFAULT_X_PIXMAN),
     DEFINE_PROP_UINT64("x-linear-aper-size", ATIVGAState, linear_aper_sz, 0),
+    DEFINE_PROP_ON_OFF_AUTO("agp", ATIVGAState, agp_mode, ON_OFF_AUTO_AUTO),
     DEFINE_EDID_PROPERTIES(ATIVGAState, i2cddc.edid_info),
 };
 
