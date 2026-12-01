@@ -1575,6 +1575,10 @@ static uint64_t radeon_mm_read(void *opaque, hwaddr addr, unsigned int size)
     RadeonState *s = opaque;
     uint32_t val = 0;
 
+    if (!s->cp.in_reg) {
+        /* the guest ran: its GART tables may have changed */
+        radeon_tlb_flush(s);
+    }
     switch (addr) {
     case MM_INDEX:
         val = s->regs.mm_index;
@@ -1979,6 +1983,10 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
 {
     RadeonState *s = opaque;
 
+    if (!s->cp.in_reg) {
+        /* the guest ran: its GART tables may have changed */
+        radeon_tlb_flush(s);
+    }
     if (addr < CUR_OFFSET || addr > CUR_CLR1 || ATI_DEBUG_HW_CURSOR) {
         trace_radeon_mm_write(size, addr, ati_reg_name(addr & ~3ULL), data);
     }
