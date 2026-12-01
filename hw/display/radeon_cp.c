@@ -648,6 +648,30 @@ static bool radeon_cp_paint(RadeonState *s, uint8_t op, const uint32_t *d,
     return true;
 }
 
+/*
+ * One rectangle of a BITBLT packet: the top left corners of the source and
+ * the destination, then the size. The blit picks its own directions from
+ * them, so that a source and a destination that overlap copy as a whole:
+ * ATI's Windows 98 driver moves a window with one CNTL_BITBLT and leaves
+ * DP_CNTL left to right and top to bottom, also when the window moves
+ * down or right. DP_CNTL keeps what the guest wrote.
+ */
+static void radeon_cp_blit_rect(RadeonState *s, uint32_t src, uint32_t dst,
+                                uint32_t wh)
+{
+    uint32_t dp_cntl = s->regs.dp_cntl;
+    int sx = sextract32(src, 16, 14), sy = sextract32(src, 0, 14);
+    int dx = sextract32(dst, 16, 14), dy = sextract32(dst, 0, 14);
+
+    s->regs.dp_cntl &= ~(DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM);
+    s->regs.dp_cntl |= (dx > sx ? 0 : DST_X_LEFT_TO_RIGHT) |
+                       (dy > sy ? 0 : DST_Y_TOP_TO_BOTTOM);
+    radeon_cp_reg(s, SRC_X_Y, radeon_cp_xy(s, src, wh));
+    radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, dst, wh));
+    radeon_cp_reg(s, DST_WIDTH_HEIGHT, wh);
+    s->regs.dp_cntl = dp_cntl;
+}
+
 static bool radeon_cp_bitblt(RadeonState *s, uint8_t op, const uint32_t *d,
                              uint32_t n)
 {
@@ -682,9 +706,7 @@ static bool radeon_cp_bitblt(RadeonState *s, uint8_t op, const uint32_t *d,
         radeon_cp_reg(s, CLR_CMP_CLR_DST, d[i++]);
     }
     for (; i < n; i += 3) {
-        radeon_cp_reg(s, SRC_X_Y, radeon_cp_xy(s, d[i], d[i + 2]));
-        radeon_cp_reg(s, DST_X_Y, radeon_cp_xy(s, d[i + 1], d[i + 2]));
-        radeon_cp_reg(s, DST_WIDTH_HEIGHT, d[i + 2]);
+        radeon_cp_blit_rect(s, d[i], d[i + 1], d[i + 2]);
     }
     return true;
 }
