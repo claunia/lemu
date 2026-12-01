@@ -4553,8 +4553,15 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
         break;
     case 0x25: /* 3D_RNDR_GEN_PRIM, the Rage 128's, as 3D_DRAW_IMMD */
     case 0x29: /* 3D_DRAW_IMMD: vertex format, VF_CNTL, vertices */
+        /*
+         * The format dword is the R100's SE_VTX_FMT; the R200 takes
+         * SE_VTX_FMT_0 and _1 instead, as for 3D_DRAW_IMMD_2. ATI's fglrx
+         * leaves the dword 0 and clears the depth with x, y, z and w.
+         */
         if (n >= 2) {
-            radeon_3d_draw_vertices(s, d[0], d[1], d + 2, n - 2);
+            radeon_3d_draw_vertices(s, radeon_is_r200(s) ?
+                                       r3d(s, R200_SE_VTX_FMT_0) : d[0],
+                                    d[1], d + 2, n - 2);
         }
         break;
     case 0x2f: /* 3D_LOAD_VBPNTR */
