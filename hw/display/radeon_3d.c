@@ -2602,6 +2602,9 @@ static void radeon_prims(ATI3DCtx *c, int prim, ATIVertex *v, int n)
     const ATIVertex *pv[4];
     int i;
 
+    trace_radeon_3d_state(c->rb3d_cntl, c->blendcntl, c->pp_cntl,
+                          c->cblend[0], c->ablend[0], c->cblend[1],
+                          c->ablend[1], c->zs_cntl, c->se_cntl);
     switch (prim) {
     case 0: /* none */
         break;
