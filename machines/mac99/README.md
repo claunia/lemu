@@ -78,6 +78,12 @@ on the PCI bus: System Profiler shows `ATY,RV280`, 64 MB, ROM
 113-A27503-201; OpenGL lists ATI's hardware renderer; resolution and depth
 changes work.
 
+Mac OS X 10.0.4 needs the first Radeon (`MODEL=r100`, `ATY,RADEONp`):
+its `ATIRadeon.kext` knows only 1002:5144, and with the later cards,
+whose FCode makes a parent node with two heads, no framebuffer opens and
+the WindowServer quits. With `r100` it boots to the desktop in the AGP
+slot. Mac OS X 10.1 and later take the other Radeons.
+
 ## Firmware
 
 [firmware/build.sh](firmware/build.sh) builds `pc-bios/openbios-ppc-mac99`,
