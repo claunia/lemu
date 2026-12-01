@@ -285,17 +285,24 @@ static bool ati_cursor_get_params(ATIVGAState *s, ATICursorParams *params)
  * aperture swaps bytes, LEMU keeps the frame buffer in the guest's byte
  * order (big_endian_fb), so a read by the card swaps them back: byte n as
  * the card sees it is byte n ^ 3 here (32 bpp swap) or n ^ 1 (16 bpp swap).
+ *
+ * The cursor image comes through aperture 0, so its swap counts: Mac OS
+ * X, which puts the frame buffer in the swapped aperture 1, writes the
+ * cursor through aperture 0 unswapped.
  */
 static unsigned ati_fb_swap_xor(ATIVGAState *s)
 {
     if (!s->vga.big_endian_fb) {
         return 0;
     }
-    if ((s->regs.config_cntl & APER_0_ENDIAN) == 2 ||
-        (s->regs.config_cntl & APER_1_ENDIAN) == 8) {
+    switch (s->regs.config_cntl & APER_0_ENDIAN) {
+    case 1:
+        return 1;
+    case 2:
         return 3;
+    default:
+        return 0;
     }
-    return 1;
 }
 
 /* One line of a mono cursor plane: 64 pixels, the leftmost in the top bit */
