@@ -159,6 +159,7 @@ radeon_2d_host_blt(int rop, int source, int datatype, uint32_t offset, int x, in
 radeon_reg_store(uint32_t addr, uint32_t val) "0x%04x <- 0x%08x"
 radeon_surface_tiled(int n, uint32_t lo, uint32_t hi, uint32_t pitch, unsigned int tile) "surface %d 0x%x-0x%x pitch %u tile %u"
 radeon_3d_draw(int prim, int count, uint32_t fmt, bool tex) "prim %d vertices %d format 0x%x texture %d"
+radeon_3d_state(uint32_t cntl, uint32_t blend, uint32_t pp, uint32_t cb0, uint32_t ab0, uint32_t cb1, uint32_t ab1, uint32_t zs, uint32_t se) "rb3d_cntl 0x%08x blend 0x%08x pp_cntl 0x%08x cblend0 0x%08x ablend0 0x%08x cblend1 0x%08x ablend1 0x%08x zstencil 0x%08x se_cntl 0x%08x"
 radeon_3d_texture(int unit, uint32_t offset, uint32_t fmt, uint32_t filter, int xm) "unit %d offset 0x%08x format 0x%08x filter 0x%08x swap %d"
 radeon_3d_tcl_vertex(int ir, int ig, int ib, int x, int y, int z, int w, int r, int g, int b) "colour in (%d,%d,%d)/1000 clip (%d,%d,%d,%d)/1000 rgb %d %d %d"
 radeon_3d_vbuf(uint32_t vf, uint32_t fmt0, int naos, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) "vf 0x%08x format 0x%x arrays %d size/stride 0x%x 0x%x 0x%x 0x%x"
