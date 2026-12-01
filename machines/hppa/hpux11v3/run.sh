@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 # HP-UX 11i v3 (B.11.31) on an HP A400 (PA-8700) with a zx1 style system bus adapter
-# (pluto=on): one CPU, 4 GB RAM, an ATI Radeon 7500 PCI graphics card for CDE.
+# (pluto=on): one CPU, 4 GB RAM, an ATI Radeon 7500 PCI graphics card for CDE
+# (the radeon device, model=rv200, the card that HP-UX's gvid driver takes).
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-hppa ;;
