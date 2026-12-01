@@ -48,7 +48,7 @@ Each folder has a `run.sh` for a disk of that guest in the same folder.
 
 | Folder | Guest | What was seen |
 |---|---|---|
-| [debian30](debian30/run.sh) | Debian 3.0r6, kernel 2.4.18-686, fglrx 3.2.8, Radeon 8500 (`r200`) | `agpgart: Detected Intel 440BX chipset`; fglrx's own agpgart finds the 440BX, X logs `[agp] enabling AGP with mode=0x1f000302`, `Direct rendering enabled`; `glxinfo` says direct rendering, `fglrxinfo` "Radeon 8500 (AIB) DDR Pentium III (SSE)". The 3D windows stay black (see below). |
+| [debian30](debian30/run.sh) | Debian 3.0r6, kernel 2.4.18-686, fglrx 3.2.8, Radeon 8500 (`r200`) | `agpgart: Detected Intel 440BX chipset`; fglrx's own agpgart finds the 440BX, X logs `[agp] enabling AGP with mode=0x1f000302`, `Direct rendering enabled`; `glxinfo` says direct rendering, `fglrxinfo` "Radeon 8500 (AIB) DDR Pentium III (SSE)". `glxgears` and `fgl_glxgears` draw right under a window manager (see below). |
 | [debian50](debian50/run.sh) | Debian 5.0.10, kernel 2.6.26, Radeon 9250 (`rv280`) | `agpgart: Detected an Intel 440BX Chipset`, AGP 2x; `writeback test succeeded`; `glxinfo`: "Mesa DRI R200 20060602 AGP 2x x86/MMX/SSE TCL", direct rendering; `glxgears` draws right. |
 | [win98](win98/run.sh) | Windows 98 SE, ATI CD 107 driver, Radeon VE (`rv100`) | Windows finds the 82443BX "to PCI bridge (with GART support)", the "to AGP controller" with the RADEON VE under it and the PIIX4. Its GART driver sets ATTBASE and flushes the GTLB; the ATI driver puts its AGP window in the aperture (`MC_AGP_LOCATION`, `AGP_BASE`). Quake II (OpenGL) runs. |
 
@@ -61,10 +61,14 @@ no `-i`).
 
 ## Known problems
 
-- fglrx 3.2.8 brings up DRI over AGP, but `fgl_glxgears` and `glxgears`
-  draw black windows: the radeon's R200 3D engine does not draw what
-  fglrx sends it yet (immediate mode quads, HyperZ clears). The AGP part
-  works: the command buffers come through the aperture.
+- The GDM greeter of the Debian 3.0 disk has no window manager, and
+  XFree86 4.1's `glxgears` and `fgl_glxgears` set their projection only
+  when a ConfigureNotify comes: without one, `glxgears` draws its gears
+  far too big and `fgl_glxgears` a black window, on a real card too.
+  Log in, or start `twm` and click to place the window.
+- `fgl_glxgears`' cube shows a few short dark dashes: fglrx clears its
+  pbuffer partly through the depth unit, and the radeon does not fill
+  every pixel there as the card does.
 - Windows 98 with the radeon stops at "Windows protection error" when it
   starts again without a power cycle (restart, or a reset of the VM),
   after ATI2VXAG.VXD loads. The i440FX PC does the same with this disk;
