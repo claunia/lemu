@@ -1,6 +1,6 @@
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/arch/ppc/qemu/init.c ob/arch/ppc/qemu/init.c
---- ob.orig/arch/ppc/qemu/init.c	2026-12-01 09:55:44.269332539 +0000
-+++ ob/arch/ppc/qemu/init.c	2026-12-01 10:08:13.593725958 +0000
+--- ob.orig/arch/ppc/qemu/init.c	2026-12-01 19:22:28.285888965 +0000
++++ ob/arch/ppc/qemu/init.c	2026-12-01 18:25:01.699803946 +0000
 @@ -197,6 +197,31 @@
  };
  unsigned long isa_io_base;
@@ -44,9 +44,25 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/arch/ppc/qemu/init.
          break;
      default:
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/drivers/pci.c
---- ob.orig/drivers/pci.c	2026-12-01 10:51:14.337875033 +0000
-+++ ob/drivers/pci.c	2026-12-01 10:51:14.341734155 +0000
-@@ -289,6 +289,22 @@
+--- ob.orig/drivers/pci.c	2026-12-01 19:22:28.286183837 +0000
++++ ob/drivers/pci.c	2026-12-01 19:22:21.453486171 +0000
+@@ -81,6 +81,15 @@
+ 
+ 	/* phys.hi */
+ 
++#if defined(CONFIG_PPC)
++	/*
++	 * The device tree numbers the AGP bus 0, as a Power Mac's does:
++	 * Mac OS makes its own configuration cycles from reg, and a bus
++	 * other than 0 would make them type 1 cycles to a bus behind the
++	 * bridge
++	 */
++	dev &= ~((pci_addr)PCI_AGP_BUS << 16);
++#endif
+ 	phys[0] = flags | (space_code << 24) | dev | reg;
+ 
+ 	/* phys.mid */
+@@ -289,6 +298,24 @@
  	free((char*)arg);
  
  	bus = get_int_property(get_cur_dev(), "bus-range", &len);
@@ -65,11 +81,116 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +		ph = POP();
 +		bus = get_int_property(ph, "bus-range", &len);
 +	}
++	/* while its bus is scanned, the AGP bus has its number here */
++	bus &= ~PCI_AGP_BUS;
 +#endif
  
  	hi = n | p | t | (ss << 24) | (bus << 16) | (dev << 11) | (fn << 8) | reg;
  
-@@ -2703,14 +2719,17 @@
+@@ -461,6 +488,36 @@
+  */
+ 
+ /* ( phys.lo phys.mid phys.hi size -- virt ) */
++/*
++ * The device of a phys.hi as a bus node's method takes it: on the AGP
++ * bus, which the device tree numbers 0, its bus number is the AGP one
++ * here. The AGP host node is the one whose reg is the AGP bridge's
++ * configuration space; the card's FCode calls these while that node's
++ * children are still being made.
++ */
++static pci_addr pci_method_dev(uint32_t hi)
++{
++	pci_addr dev = PCI_ADDR(PCI_BUS(hi), PCI_DEV(hi), PCI_FN(hi));
++
++#if defined(CONFIG_PPC)
++	if (pci_agp_arch && my_self()) {
++		phandle_t ph;
++		u32 *reg;
++		int len;
++
++		PUSH(my_self());
++		fword("ihandle>phandle");
++		ph = POP();
++		reg = (u32 *)get_property(ph, "reg", &len);
++		if (reg && len >= 4 && !get_property(ph, "assigned-addresses", NULL) &&
++		    reg[len / 4 >= 4 ? 1 : 0] == pci_agp_arch->cfg_base) {
++			dev |= (pci_addr)PCI_AGP_BUS << 16;
++		}
++	}
++#endif
++	return dev;
++}
++
+ static void
+ ob_pci_std_map_in(int *idx)
+ {
+@@ -478,7 +535,7 @@
+ 	space = (hi >> 24) & 3;
+ 	if (!(hi & IS_NOT_RELOCATABLE) && (hi & 0xff)) {
+ 		/* relocatable: an offset into the BAR that phys.hi names */
+-		dev = PCI_ADDR(PCI_BUS(hi), PCI_DEV(hi), PCI_FN(hi));
++		dev = pci_method_dev(hi);
+ 		reg = hi & 0xff;
+ 		bar = pci_config_read32(dev, reg);
+ 		if (reg == PCI_ROM_ADDRESS || reg == PCI_ROM_ADDRESS1) {
+@@ -531,38 +588,38 @@
+ static void ob_pci_config_b_fetch(int *idx)
+ {
+ 	uint32_t a = POP();
+-	PUSH(pci_config_read8(PCI_ADDR(PCI_BUS(a), PCI_DEV(a), PCI_FN(a)), a & 0xff));
++	PUSH(pci_config_read8(pci_method_dev(a), a & 0xff));
+ }
+ 
+ static void ob_pci_config_w_fetch(int *idx)
+ {
+ 	uint32_t a = POP();
+-	PUSH(pci_config_read16(PCI_ADDR(PCI_BUS(a), PCI_DEV(a), PCI_FN(a)), a & 0xff));
++	PUSH(pci_config_read16(pci_method_dev(a), a & 0xff));
+ }
+ 
+ static void ob_pci_config_l_fetch(int *idx)
+ {
+ 	uint32_t a = POP();
+-	PUSH(pci_config_read32(PCI_ADDR(PCI_BUS(a), PCI_DEV(a), PCI_FN(a)), a & 0xff));
++	PUSH(pci_config_read32(pci_method_dev(a), a & 0xff));
+ }
+ 
+ /* ( data config-addr -- ) */
+ static void ob_pci_config_b_store(int *idx)
+ {
+ 	uint32_t a = POP();
+-	pci_config_write8(PCI_ADDR(PCI_BUS(a), PCI_DEV(a), PCI_FN(a)), a & 0xff, POP());
++	pci_config_write8(pci_method_dev(a), a & 0xff, POP());
+ }
+ 
+ static void ob_pci_config_w_store(int *idx)
+ {
+ 	uint32_t a = POP();
+-	pci_config_write16(PCI_ADDR(PCI_BUS(a), PCI_DEV(a), PCI_FN(a)), a & 0xff, POP());
++	pci_config_write16(pci_method_dev(a), a & 0xff, POP());
+ }
+ 
+ static void ob_pci_config_l_store(int *idx)
+ {
+ 	uint32_t a = POP();
+-	pci_config_write32(PCI_ADDR(PCI_BUS(a), PCI_DEV(a), PCI_FN(a)), a & 0xff, POP());
++	pci_config_write32(pci_method_dev(a), a & 0xff, POP());
+ }
+ 
+ #define PCI_STD_METHODS \
+@@ -624,6 +681,11 @@
+ 
+ 	props[0] = config->secondary_bus;
+ 	props[1] = config->subordinate_bus;
++#if defined(CONFIG_PPC)
++	/* the AGP bus is bus 0 in the device tree, see pci_encode_phys_addr */
++	props[0] &= ~PCI_AGP_BUS;
++	props[1] &= ~PCI_AGP_BUS;
++#endif
+ 
+ 	PCI_DPRINTF("setting bus range for %s PCI device, "
+ 	        "package handle " FMT_ucellx " "
+@@ -2714,14 +2776,17 @@
      }
  }
  
@@ -89,7 +210,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  
      PCI_DPRINTF("Initializing PCI host bridge...\n");
  
-@@ -2721,7 +2740,7 @@
+@@ -2732,7 +2797,7 @@
         location. */
      io_base = 0x400;
  
@@ -98,7 +219,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  
      for (devnum = 0; devnum < 32; devnum++) {
          /* scan only fn 0 */
-@@ -2749,8 +2768,18 @@
+@@ -2760,8 +2825,18 @@
          break;
      }
  
@@ -119,16 +240,90 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  
      /* configure the host bridge interrupt map */
      intc = ob_pci_host_set_interrupt_map(phandle_host);
-@@ -2758,3 +2787,30 @@
+@@ -2769,3 +2844,106 @@
  
      return 0;
  }
 +
 +#if defined(CONFIG_PPC)
 +/*
++ * The AGP bridge function itself, device 11 of the AGP bus, as the
++ * uni-north-agp@b node of a Power Mac's device tree: Mac OS 9 matches its
++ * .AGP driver to it, which AGPLib opens for the AGP memory that ATI's
++ * drivers take for an AGP card.
++ */
++static void ob_pci_agp_bridge_node(phandle_t host)
++{
++    pci_addr dev = PCI_ADDR(PCI_AGP_BUS, 11, 0);
++    uint32_t reg[5] = { 11 << 11, 0, 0, 0, 0 };
++    phandle_t ph, old = get_cur_dev();
++
++    if (pci_config_read16(dev, PCI_VENDOR_ID) != PCI_VENDOR_ID_APPLE) {
++        return;
++    }
++    activate_dev(host);
++    fword("new-device");
++    push_str("uni-north-agp");
++    fword("device-name");
++    ph = get_cur_dev();
++    set_property(ph, "device_type", "uni-north-agp", 14);
++    set_property(ph, "compatible", "uni-north-agp", 14);
++    set_property(ph, "reg", (char *)reg, sizeof(reg));
++    set_int_property(ph, "vendor-id", PCI_VENDOR_ID_APPLE);
++    set_int_property(ph, "device-id", pci_config_read16(dev, PCI_DEVICE_ID));
++    set_int_property(ph, "revision-id",
++                     pci_config_read8(dev, PCI_REVISION_ID));
++    set_int_property(ph, "class-code", 0x060000);
++    set_int_property(ph, "min-grant", 0);
++    set_int_property(ph, "max-latency", 0);
++    set_int_property(ph, "devsel-speed", 1);
++    set_property(ph, "assigned-addresses", NULL, 0);
++    set_property(ph, "AGP_Target", NULL, 0);
++    fword("finish-device");
++    activate_dev(old);
++}
++
++/*
++ * A card in the AGP slot with an AGP capability gets AGP_Master, as Apple's
++ * firmware gives it: Mac OS 9 takes it to set the AGP bus up for the card.
++ */
++static void ob_pci_agp_masters(phandle_t host)
++{
++    phandle_t ph;
++
++    PUSH(host);
++    fword("child");
++    for (ph = POP(); ph; PUSH(ph), fword("peer"), ph = POP()) {
++        u32 *reg;
++        int len, n = 0;
++        pci_addr dev;
++        uint8_t cap;
++
++        reg = (u32 *)get_property(ph, "reg", &len);
++        if (!reg || len < 4) {
++            continue;
++        }
++        dev = PCI_ADDR(PCI_AGP_BUS, PCI_DEV(reg[0]), PCI_FN(reg[0]));
++        if (PCI_DEV(reg[0]) == 11 ||
++            !(pci_config_read16(dev, PCI_STATUS) & PCI_STATUS_CAP_LIST)) {
++            continue;
++        }
++        for (cap = pci_config_read8(dev, PCI_CAPABILITY_LIST) & ~3;
++             cap && n++ < 48;
++             cap = pci_config_read8(dev, cap + 1) & ~3) {
++            if (pci_config_read8(dev, cap) == 2) {      /* AGP */
++                set_property(ph, "AGP_Master", NULL, 0);
++                break;
++            }
++        }
++    }
++}
++
++/*
 + * The AGP host bridge of a Power Mac G4, /pci@f0000000, and the card in
-+ * its slot: its buses are numbered from PCI_AGP_BUS, and its interrupts go
-+ * to the OpenPIC of the main bus's mac-io.
++ * its slot: here its buses are numbered from PCI_AGP_BUS (in the device
++ * tree from 0), and its interrupts go to the OpenPIC of the main bus's
++ * mac-io.
 + */
 +int ob_pci_init_agp(const pci_arch_t *agp)
 +{
@@ -145,6 +340,8 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +            ob_pci_bus_set_interrupt_map(phandle_host, intc,
 +                                         ob_pci_host_bus_interrupt);
 +        }
++        ob_pci_agp_bridge_node(phandle_host);
++        ob_pci_agp_masters(phandle_host);
 +    }
 +    arch = main_arch;
 +    return 0;
@@ -152,7 +349,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +#endif
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/include/arch/ppc/pci.h ob/include/arch/ppc/pci.h
 --- ob.orig/include/arch/ppc/pci.h	2026-07-04 20:02:42.000000000 +0100
-+++ ob/include/arch/ppc/pci.h	2026-12-01 10:08:13.594218444 +0000
++++ ob/include/arch/ppc/pci.h	2026-12-01 18:25:01.700359203 +0000
 @@ -1,3 +1,7 @@
 +/*
 + * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
@@ -244,7 +441,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/include/arch/ppc/pc
  #error PCI Configuration Mechanism is not specified or implemented
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/include/drivers/drivers.h ob/include/drivers/drivers.h
 --- ob.orig/include/drivers/drivers.h	2026-07-04 20:02:42.000000000 +0100
-+++ ob/include/drivers/drivers.h	2026-12-01 10:08:13.594291778 +0000
++++ ob/include/drivers/drivers.h	2026-12-01 18:25:01.700441280 +0000
 @@ -2,6 +2,7 @@
   *   OpenBIOS driver prototypes
   *
@@ -264,7 +461,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/include/drivers/dri
  #if defined(CONFIG_DRIVER_PCI) || defined(CONFIG_DRIVER_ESCC)
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/include/drivers/pci.h ob/include/drivers/pci.h
 --- ob.orig/include/drivers/pci.h	2026-07-04 20:02:42.000000000 +0100
-+++ ob/include/drivers/pci.h	2026-12-01 10:08:13.594365795 +0000
++++ ob/include/drivers/pci.h	2026-12-01 18:25:01.700528767 +0000
 @@ -1,3 +1,7 @@
 +/*
 + * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
