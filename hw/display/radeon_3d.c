@@ -1458,6 +1458,36 @@ static float radeon_blend_factor(int f, const float src[4], const float dst[4],
                               int ch)
 {
     switch (f) {
+    /*
+     * 1 to 13 are Direct3D's D3DBLEND values, which ATI's Windows 98
+     * driver writes (Unreal Tournament's modulated decals are 9, 3).
+     * BOTHSRCALPHA and BOTHINVSRCALPHA are taken as the source's alpha.
+     */
+    case 1:
+        return 0.0f;
+    case 2:
+        return 1.0f;
+    case 3:
+        return src[ch];
+    case 4:
+        return 1.0f - src[ch];
+    case 5:
+    case 12:
+        return src[3];
+    case 6:
+    case 13:
+        return 1.0f - src[3];
+    case 7:
+        return dst[3];
+    case 8:
+        return 1.0f - dst[3];
+    case 9:
+        return dst[ch];
+    case 10:
+        return 1.0f - dst[ch];
+    case 11:
+        return ch == 3 ? 1.0f : MIN(src[3], 1.0f - dst[3]);
+    /* and 32 to 42 OpenGL's, as Mesa and X.Org write them */
     case 32:
         return 0.0f;
     case 33:
