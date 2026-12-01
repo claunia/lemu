@@ -130,6 +130,15 @@ FCode has that bus number.
   bottom; ATI's Mac OS X driver never writes `DP_CNTL`.
 - `hw/ppc/Kconfig`: `MAC_NEWWORLD` implies `RADEON`.
 
+## Mac OS 9
+
+Mac OS 9.0.4, 9.1 and 9.2.2 boot to the Finder on the Rage 128 Pro (with
+its Mac ROM, at 800x600 in millions of colours), but the Finder then takes
+no input: ATI's 3D Accelerator (RAVE) waits in a loop on ATIResManager,
+which never registers the card, and ATI's 2D accelerator does no drawing
+after it resets the engine. With `-vga std` the same disks work. A
+`radeon,model=rv100` stops earlier, during the extensions.
+
 ## Not done
 
 - The Rage 128 Pro has no AGP capability: Apple's driver runs its CCE in
