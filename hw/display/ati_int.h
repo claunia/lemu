@@ -65,6 +65,9 @@ typedef struct ATIVGARegs {
     uint32_t gpio_vga_ddc;
     uint32_t gpio_dvi_ddc;
     uint32_t gpio_monid;
+    uint32_t amcgpio_mask;
+    uint32_t amcgpio_a;
+    uint32_t amcgpio_en;
     uint32_t config_cntl;
     uint32_t palette[256];
     uint32_t crtc_h_total_disp;
