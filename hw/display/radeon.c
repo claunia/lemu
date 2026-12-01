@@ -480,9 +480,10 @@ static inline void radeon_reg_write_offs(uint32_t *reg, int offs,
 
 /*
  * The R200 still takes the R100 registers of texture units 0 to 2 (filter,
- * format, offset, size and pitch of non power of two textures), as the
- * MorphOS Radeon driver sets them; they write the R200 ones. PP_CNTL and
- * the viewport have second addresses.
+ * format, offset, texture factor, size and pitch of non power of two
+ * textures), as the MorphOS Radeon driver and ATI's Mac OS X driver set
+ * them; they write the R200 ones. PP_CNTL and the viewport have second
+ * addresses.
  */
 static uint32_t radeon_r200_alias(uint32_t addr)
 {
@@ -535,6 +536,13 @@ static uint32_t radeon_r200_alias(uint32_t addr)
             return 0x2c04 + n * 0x20;
         case 8: /* PP_TXOFFSET */
             return 0x2d00 + n * 0x18;
+        case 0x14:
+            /*
+             * PP_TFACTOR: ATI's Mac OS X driver sets the texture factor
+             * of the window server's combiners at 0x1c68, whose alpha its
+             * alpha test then needs
+             */
+            return 0x2ee0 + n * 4;
         }
         return 0;
     }
