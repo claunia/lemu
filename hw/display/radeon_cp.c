@@ -1038,8 +1038,14 @@ static bool radeon_cp_hostdata(RadeonState *s, const uint32_t *d, uint32_t n)
         /* the expanded pixels take the colour source path */
         s->regs.dp_datatype = (datatype & ~DP_SRC_DATATYPE) | SRC_COLOR;
         s->regs.dp_mix = (mix & ~DP_SRC_SOURCE) | DP_SRC_HOST;
-        s->regs.rbbm_guicntl &= ~HOST_DATA_SWAP_MASK;
     }
+    /*
+     * The HOST_DATA swap of RBBM_GUICNTL is that of the bus: the words of
+     * a packet come in the CP's own order. ATI's Mac OS 9 driver sets the
+     * 32-bit swap for its own writes and sends the pixels it saved under a
+     * menu in big endian words in its indirect buffers.
+     */
+    s->regs.rbbm_guicntl &= ~HOST_DATA_SWAP_MASK;
     i = st.dwords;
     radeon_cp_reg(s, DP_SRC_FRGD_CLR, d[i++]);
     radeon_cp_reg(s, DP_SRC_BKGD_CLR, d[i++]);
@@ -1621,7 +1627,8 @@ static void radeon_cp_scratch(RadeonState *s, int i, uint32_t val)
 bool radeon_cp_mm_read(RadeonState *s, hwaddr addr, unsigned size,
                     uint32_t *val)
 {
-    switch (addr) {
+    /* a byte or a half of a register reads that part of it */
+    switch (addr & ~3ULL) {
     case RADEON_MC_FB_LOCATION:
         *val = radeon_mc_fb_location(s);
         break;
@@ -1748,6 +1755,22 @@ bool radeon_cp_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
         /* and an indirect buffer that one of them started */
         radeon_cp_drain(s);
         return true;
+    }
+    if ((addr & 3) || size < 4) {
+        /*
+         * A byte or a half of one of our registers changes only those
+         * bytes: ATI's Mac OS 9 driver sets the start and the top of
+         * MC_FB_LOCATION with two 16-bit writes.
+         */
+        unsigned int shift = (addr & 3) * 8;
+        uint32_t mask = (size >= 4 ? UINT32_MAX : BIT(size * 8) - 1) << shift;
+        uint32_t cur;
+
+        if (!radeon_cp_mm_read(s, addr & ~3ULL, 4, &cur)) {
+            return false;
+        }
+        return radeon_cp_mm_write(s, addr & ~3ULL,
+                                  (cur & ~mask) | ((data << shift) & mask), 4);
     }
     switch (addr) {
     case RADEON_MC_FB_LOCATION:

@@ -726,6 +726,78 @@ static void test_blit_directions(void)
     }
 }
 
+/*
+ * ATI's Mac OS 9 driver places the frame buffer with two 16-bit writes, the
+ * start to MC_FB_LOCATION and the top to the half above it. Each changes
+ * its own half, and the halves read back.
+ */
+static void test_mc_fb_halves(void)
+{
+    Ctx t;
+
+    start(&t, "rv100");
+    reg(&t, MC_FB_LOCATION, 0x9fffa000);
+    qpci_io_writew(t.dev, t.mmio, MC_FB_LOCATION, 0xa000);
+    qpci_io_writew(t.dev, t.mmio, MC_FB_LOCATION + 2, 0xa3ff);
+    g_assert_cmphex(rd(&t, MC_FB_LOCATION), ==, 0xa3ffa000);
+    g_assert_cmphex(qpci_io_readw(t.dev, t.mmio, MC_FB_LOCATION + 2), ==,
+                    0xa3ff);
+    qpci_io_writeb(t.dev, t.mmio, MC_FB_LOCATION + 1, 0x00);
+    g_assert_cmphex(rd(&t, MC_FB_LOCATION), ==, 0xa3ff0000);
+    stop(&t);
+}
+
+/*
+ * The HOST_DATA swap of RBBM_GUICNTL swaps what the CPU writes to the
+ * HOST_DATA registers, not the words of a HOSTDATA_BLT packet: ATI's Mac
+ * OS 9 driver sets the 32-bit swap and puts its pixels in its packets in
+ * the order they have in the frame buffer.
+ */
+#define RBBM_GUICNTL        0x172c
+#define HOST_DATA_LAST      0x17e0
+#define DST_Y_X             0x1438
+#define DST_HEIGHT_WIDTH    0x143c
+#define CP3_HOSTDATA_BLT    0x94
+#define HOST_SWAP_32BIT     2
+
+static void test_hostdata_guicntl(void)
+{
+    /* dst pitch offset, no brush, 32 bit, colour source, SRCCOPY, host */
+    const uint32_t gmc = 0x03cc36f0 | GMC_DST_PITCH_OFFSET;
+    const uint32_t pkt[] = {
+        0xc0000000 | 7 << 16 | CP3_HOSTDATA_BLT << 8,
+        gmc, (BLT_PITCH * 4 / 64) << 22, 0, 0,
+        0 << 16 | 1, 1 << 16 | 1, 1, 0x11223344,
+    };
+    QPCIBar fb;
+    Ctx t;
+
+    for (int i = 0; i < ARRAY_SIZE(models); i++) {
+        start(&t, models[i]);
+        fb = qpci_iomap(t.dev, 0, NULL);
+        reg(&t, MC_FB_LOCATION, 0x00ff0000);
+        reg(&t, DEFAULT_SC_BOTTOM_RIGHT, BLT_SIZE << 16 | BLT_SIZE);
+        reg(&t, DP_WRITE_MASK, UINT32_MAX);
+        reg(&t, RBBM_GUICNTL, HOST_SWAP_32BIT);
+        fbw(&t, fb, 4, 0);
+        for (int j = 0; j < ARRAY_SIZE(pkt); j++) {
+            reg(&t, CSQ_APER_PRIMARY, pkt[j]);
+        }
+        g_assert_cmphex(fbr(&t, fb, 4), ==, 0x11223344);
+        g_assert_cmphex(rd(&t, RBBM_GUICNTL), ==, HOST_SWAP_32BIT);
+
+        /* the CPU's own writes are swapped */
+        fbw(&t, fb, 8, 0);
+        reg(&t, DST_PITCH_OFFSET, (BLT_PITCH * 4 / 64) << 22);
+        reg(&t, DP_GUI_MASTER_CNTL, gmc);
+        reg(&t, DST_Y_X, 0 << 16 | 2);
+        reg(&t, DST_HEIGHT_WIDTH, 1 << 16 | 1);
+        reg(&t, HOST_DATA_LAST, 0x11223344);
+        g_assert_cmphex(fbr(&t, fb, 8), ==, 0x44332211);
+        stop(&t);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -738,6 +810,8 @@ int main(int argc, char **argv)
     qtest_add_func("/radeon/vblank", test_vblank);
     qtest_add_func("/radeon/bitblt-overlap", test_bitblt_overlap);
     qtest_add_func("/radeon/blit-directions", test_blit_directions);
+    qtest_add_func("/radeon/mc-fb-halves", test_mc_fb_halves);
+    qtest_add_func("/radeon/hostdata-guicntl", test_hostdata_guicntl);
     qtest_add_data_func("/radeon/rv100/migration", "rv100", test_migration);
     qtest_add_data_func("/radeon/rv280/migration", "rv280", test_migration);
     return g_test_run();
