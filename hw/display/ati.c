@@ -1061,6 +1061,27 @@ static uint64_t ati_reg_read(void *opaque, hwaddr addr, unsigned int size)
         val = ati_reg_read_offs(s->regs.gpio_monid,
                                 addr - GPIO_MONID, size);
         break;
+    case AMCGPIO_MASK_MIR ... AMCGPIO_MASK_MIR + 3:
+        val = ati_reg_read_offs(s->regs.amcgpio_mask,
+                                addr - AMCGPIO_MASK_MIR, size);
+        break;
+    case AMCGPIO_A_MIR ... AMCGPIO_A_MIR + 3:
+        val = ati_reg_read_offs(s->regs.amcgpio_a,
+                                addr - AMCGPIO_A_MIR, size);
+        break;
+    case AMCGPIO_Y_MIR ... AMCGPIO_Y_MIR + 3:
+        /*
+         * The AMC GPIO lines read high unless the card drives them low:
+         * nothing is on them. Mac OS 9's ATI driver bit-bangs I2C on two
+         * of them and waits for the clock to go high.
+         */
+        val = ati_reg_read_offs(s->regs.amcgpio_a | ~s->regs.amcgpio_en,
+                                addr - AMCGPIO_Y_MIR, size);
+        break;
+    case AMCGPIO_EN_MIR ... AMCGPIO_EN_MIR + 3:
+        val = ati_reg_read_offs(s->regs.amcgpio_en,
+                                addr - AMCGPIO_EN_MIR, size);
+        break;
     case PALETTE_INDEX ... PALETTE_INDEX + 3:
         /* VGA_PEL_IR reads DAC state, not the palette read index. */
         val = s->vga.dac_read_index << 16 | s->vga.dac_write_index;
@@ -1482,6 +1503,18 @@ void ati_mmio_write(ATIVGAState *s, hwaddr addr, uint64_t data,
         ati_reg_write_offs(&s->regs.dac_cntl, addr - DAC_CNTL, data, size);
         s->regs.dac_cntl &= 0xffffe3ff;
         s->vga.dac_8bit = !!(s->regs.dac_cntl & DAC_8BIT_EN);
+        break;
+    case AMCGPIO_MASK_MIR ... AMCGPIO_MASK_MIR + 3:
+        ati_reg_write_offs(&s->regs.amcgpio_mask, addr - AMCGPIO_MASK_MIR,
+                           data, size);
+        break;
+    case AMCGPIO_A_MIR ... AMCGPIO_A_MIR + 3:
+        ati_reg_write_offs(&s->regs.amcgpio_a, addr - AMCGPIO_A_MIR,
+                           data, size);
+        break;
+    case AMCGPIO_EN_MIR ... AMCGPIO_EN_MIR + 3:
+        ati_reg_write_offs(&s->regs.amcgpio_en, addr - AMCGPIO_EN_MIR,
+                           data, size);
         break;
     /*
      * The Rage 128 has its DDC lines on GPIO_MONID. Because some drivers
@@ -2045,6 +2078,9 @@ static const VMStateDescription vmstate_ati_vga_regs = {
         VMSTATE_UINT32(gpio_vga_ddc, ATIVGARegs),
         VMSTATE_UINT32(gpio_dvi_ddc, ATIVGARegs),
         VMSTATE_UINT32(gpio_monid, ATIVGARegs),
+        VMSTATE_UINT32(amcgpio_mask, ATIVGARegs),
+        VMSTATE_UINT32(amcgpio_a, ATIVGARegs),
+        VMSTATE_UINT32(amcgpio_en, ATIVGARegs),
         VMSTATE_UINT32(config_cntl, ATIVGARegs),
         VMSTATE_UINT32_ARRAY(palette, ATIVGARegs, 256),
         VMSTATE_UINT32(crtc_h_total_disp, ATIVGARegs),
@@ -2227,9 +2263,12 @@ static int ati_vga_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_ati_vga = {
     .name = "ati-vga",
-    /* 11 dropped the R100 state; older streams do not load */
-    .version_id = 11,
-    .minimum_version_id = 11,
+    /*
+     * 11 dropped the R100 state; 12 added the CCE's PIO packet and the AMC
+     * GPIO lines. Older streams do not load.
+     */
+    .version_id = 12,
+    .minimum_version_id = 12,
     .pre_save = ati_vga_pre_save,
     .post_load = ati_vga_post_load,
     .fields = (const VMStateField[]) {

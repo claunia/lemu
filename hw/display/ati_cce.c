@@ -864,7 +864,7 @@ static const VMStateDescription vmstate_ati_cce_stream = {
 
 const VMStateDescription vmstate_ati_cce = {
     .name = "ati-vga/cce",
-    .version_id = 2,
+    .version_id = 1,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(pci_gart_page, ATICCEState),
@@ -883,10 +883,10 @@ const VMStateDescription vmstate_ati_cce = {
                              vmstate_ati_cce_stream, ATICCEStream),
         VMSTATE_UINT32(stream_count, ATICCEState),
         VMSTATE_BOOL(halted, ATICCEState),
-        VMSTATE_UINT32_V(pio_header, ATICCEState, 2),
-        VMSTATE_UINT32_V(pio_count, ATICCEState, 2),
-        VMSTATE_UINT32_V(pio_index, ATICCEState, 2),
-        VMSTATE_UINT32_ARRAY_V(pkt3, ATICCEState, ATI_CCE_PKT3_MAX, 2),
+        VMSTATE_UINT32(pio_header, ATICCEState),
+        VMSTATE_UINT32(pio_count, ATICCEState),
+        VMSTATE_UINT32(pio_index, ATICCEState),
+        VMSTATE_UINT32_ARRAY(pkt3, ATICCEState, ATI_CCE_PKT3_MAX),
         VMSTATE_END_OF_LIST()
     },
 };
