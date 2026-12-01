@@ -2055,6 +2055,35 @@ static inline float radeon_peval(const ATIPlane *p, float x, float y)
 }
 
 /* the colour each vertex shows with SE_CNTL's shade modes */
+/*
+ * The setup engine takes the screen position in fixed point: SE_CNTL's
+ * ROUND_PREC gives 1/16 to 1/2 of a pixel, and ROUND_MODE truncates or
+ * rounds to it. Direct3D games clip polygons to the screen edge with a
+ * little error, which this takes away: Unreal Tournament's left column
+ * and top row, at a pixel centre of 0, were never drawn without it.
+ */
+static float radeon_snap(uint32_t se_cntl, float v)
+{
+    float steps = 16 >> ((se_cntl >> 30) & 3);
+    float s = v * steps;
+
+    if (!(fabsf(s) < 1e9f)) {
+        return v;
+    }
+    switch ((se_cntl >> 28) & 3) {
+    case 0:
+        s = truncf(s);
+        break;
+    case 1:
+        s = roundf(s);
+        break;
+    default:
+        s = rintf(s);
+        break;
+    }
+    return s / steps;
+}
+
 static void radeon_shade_vertices(ATI3DCtx *c, ATIVertex *o,
                                   const ATIVertex **v,
                                int n, const ATIVertex *prov)
@@ -2067,6 +2096,8 @@ static void radeon_shade_vertices(ATI3DCtx *c, ATIVertex *o,
 
     for (i = 0; i < n; i++) {
         o[i] = *v[i];
+        o[i].x = radeon_snap(c->se_cntl, o[i].x);
+        o[i].y = radeon_snap(c->se_cntl, o[i].y);
         for (k = 0; k < 4; k++) {
             float *dst = k == 3 ? &o[i].spec[3] : k == 2 ? o[i].spec :
                          k == 1 ? &o[i].c[3] : o[i].c;
@@ -2295,7 +2326,12 @@ static void radeon_triangle(ATI3DCtx *c, const ATIVertex *v0,
         area = -area;
     }
 
-    idet = 1.0f / radeon_edge(a, b, cc->x, cc->y);
+    /* snapped to the subpixel grid, a sliver may have no area left */
+    idet = radeon_edge(a, b, cc->x, cc->y);
+    if (!(idet > 0.0f)) {
+        return;
+    }
+    idet = 1.0f / idet;
     radeon_plane(&st.z, a, b, cc, a->z, b->z, cc->z, idet);
     radeon_plane(&st.rhw, a, b, cc, a->rhw, b->rhw, cc->rhw, idet);
     for (i = 0; i < ATI_ATTRS; i++) {
