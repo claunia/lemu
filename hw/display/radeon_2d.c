@@ -1403,6 +1403,8 @@ void radeon_2d_reset(RadeonState *s)
      * driver never writes DP_CNTL and blits with that.
      */
     r->dp_cntl = DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
+    /* colour compare looks at every bit until a driver says otherwise */
+    r->clr_cmp_mask = UINT32_MAX;
 }
 
 /* the state of the 2D engine, a subsection of the device's */
