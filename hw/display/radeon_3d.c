@@ -134,6 +134,7 @@
 #define R200_SE_VTX_AOS_LAST    0x2120
 #define R200_PP_TXFILTER(n)     (0x2c00 + (n) * 0x20)
 #define R200_PP_TXFORMAT(n)     (0x2c04 + (n) * 0x20)
+#define R200_PP_TXFORMAT_X(n)   (0x2c08 + (n) * 0x20)
 #define R200_PP_TXSIZE(n)       (0x2c0c + (n) * 0x20)
 #define R200_PP_TXPITCH(n)      (0x2c10 + (n) * 0x20)
 #define R200_PP_BORDER_COLOR(n) (0x2c14 + (n) * 0x20)
@@ -1193,6 +1194,8 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
         t->tbase = addr;
     }
     trace_radeon_3d_texture(n, offset, fmt, filter, t->copy ? -1 : t->xm);
+    trace_radeon_3d_texture_layout(n, addr, t->w, t->h, t->lvl[0].pitch,
+                                   t->tile, radeon_gpu_in_aperture(s, addr));
     /*
      * A cube map: TXOFFSET has face 0, PP_CUBIC_OFFSET the other five,
      * all the size of face 0. The direction is in s, t and q.
@@ -3031,7 +3034,20 @@ static void r200_vtx_parse(uint32_t fmt0, uint32_t fmt1, uint32_t vf,
 
             if (k < 3) {
                 v->tc[n][k] = f;
+            } else if (k == 3 && f != 0.0f) {
+                /*
+                 * s, t, r and q: the fourth is q, as out of the TCL unit.
+                 * Mac OS X 10.2's window server gives its textures in
+                 * texels with q the texture's size, under TEXCOORD_PROJ.
+                 */
+                v->tc[n][2] = f;
             }
+        }
+        if (cnt) {
+            trace_radeon_3d_vtx_texcoord(n, cnt, (int)(v->tc[n][0] * 1000),
+                                         (int)(v->tc[n][1] * 1000),
+                                         (int)(v->tc[n][2] * 1000),
+                                         (int)(v->x * 1000));
         }
     }
 }
@@ -3922,6 +3938,11 @@ static void r200_tcl_vertex(RadeonState *s, const R200TclIn *in, ATIVertex *v)
             continue;
         }
         memcpy(tc, in->tex[n], sizeof(tc));
+        trace_radeon_3d_tcl_texcoord(n, (int)(tc[0] * 1000),
+                                     (int)(tc[1] * 1000),
+                                     (int)(tc[2] * 1000),
+                                     (int)(tc[3] * 1000),
+                                     r3d(s, R200_PP_TXFORMAT_X(n)));
         if (tex0 & BIT(8 + n)) {
             /* TEXMAT_n_ENABLE: MATRIX_SEL_3 and _4 pick the matrices */
             uint32_t sel = r3d(s, R200_SE_TCL_MATRIX_SEL(3 + n / 4));
