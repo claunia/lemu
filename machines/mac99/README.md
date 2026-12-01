@@ -1,25 +1,44 @@
-# Mac OS X on the Power Mac G4 (mac99) with an ATI card
+# Mac OS 9 and Mac OS X on the Power Mac G4 (mac99) with an ATI card
 
 <!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
 
 **TL;DR** `-M mac99` with a G4 is a Power Mac G4 (AGP Graphics): its
 default card is an ATI Rage 128 Pro in the AGP slot, with the ROM of
-Apple's card. [macosx1039/run.sh](macosx1039/run.sh) boots Mac OS X 10.3.9
-on it to the desktop with Apple's own Rage 128 drivers:
-`ATIRage128.kext` and the `ATY,Rage128` `ndrv`. `MODEL=` gives a Radeon
-instead, also in the AGP slot.
+Apple's card. A `radeon` given with `-device` goes in the AGP slot too.
+Each folder below is a kit: its `run.sh` boots one system on the card its
+ATI drivers take.
 
-## Running it
+## The kits
 
-    ./run.sh
+| Folder | System | Card (`MODEL=`) | ATI drivers |
+|---|---|---|---|
+| [macos904](macos904) | Mac OS 9.0.4 | Rage 128 Pro (`rage128`) | ATI Graphics Accelerator, ATI Rage 128 3D Accelerator |
+| [macos91](macos91) | Mac OS 9.1 | Rage 128 Pro (`rage128`) | ATI's extensions of 9.1 |
+| [macos922](macos922) | Mac OS 9.2.2 | Rage 128 Pro (`rage128`) | ATI's extensions of 9.2.2 |
+| [macosx1004](macosx1004) | Mac OS X 10.0.4 | Radeon 7200 (`r100`) | `ATIRadeon.kext` (1002:5144 only) |
+| [macosx1015](macosx1015) | Mac OS X 10.1.5 | Radeon 7500 (`rv200`) | `ATIRadeon.kext` 1.1.16 (R100 family only) |
+| [macosx1028](macosx1028) | Mac OS X 10.2.8 | Radeon 9200 (`rv280`) | `ATIRadeon8500.kext` 1.2.26 |
+| [macosx1039](macosx1039) | Mac OS X 10.3.9 | Radeon 9200 (`rv280`) | `ATIRadeon8500.kext` 1.3.42 |
+| [macosx10411](macosx10411) | Mac OS X 10.4.11 | Radeon 9200 (`rv280`) | `ATIRadeon8500.kext` 1.4.18 |
 
-in a folder with `macosx_10.3.9.qcow2`. `Q=` picks the QEMU binary.
+Mac OS 9 stays on the Rage 128 Pro, mac99's own card. Each Mac OS X kit
+has the newest card that LEMU emulates and that the system's ATI drivers
+match (their `IOPCIMatch`): 10.0 knows only the first Radeon, 10.1 has
+only the R100 family's driver, and 10.2 and later take the Radeon 9200
+(their `ATIRadeon9700.kext` is for R300 chips, which LEMU does not
+have). In each kit the ATI accelerator attaches: `kextstat` (`ioreg` on
+10.0 and 10.1) lists it.
 
-| Variable | What it does |
-|---|---|
-| (none) | The Rage 128 Pro, `ati-vga`, with `pc-bios/ati-mac-rage128p.rom` |
-| `MODEL=rv280` | `-vga none -device radeon,model=rv280`, with the Mac ROM of that model |
-| `ROM=file.rom` | That ROM (an Open Firmware FCode image) instead, for either card |
+    MODEL=rv100 ./run.sh
+
+picks another card: a `radeon` model, with the Mac ROM of that model (on
+Mac OS 9 also `rage128`, the default).
+Mac OS X should also be compatible with the Rage 128 Pro
+(`MODEL=rage128`): every version here has ATI's `ATIRage128.kext`. That
+card is untested with the Mac OS X kits and left to the user's discretion.
+[release/mkrelease.sh](release/mkrelease.sh) packs a kit with its disk,
+the firmware and the Mac ROMs, and QEMU for macOS, Linux and Windows. The
+disks are not in the repository.
 
 ## The card and its ROM
 
@@ -58,7 +77,8 @@ VGA, as before.
 
 ## What works
 
-Rage 128 Pro (the default, `run.sh`):
+Mac OS X 10.3.9 on the Rage 128 Pro (`-M mac99` alone; tried before the
+card had its AGP capability, and not a kit):
 
 - OpenBIOS console from Apple's FCode, BootX and the verbose boot.
 - The desktop at 1280x800 in millions of colours through
@@ -72,7 +92,7 @@ Rage 128 Pro (the default, `run.sh`):
 - 2D acceleration: ATI's driver sends its fills and copies through the
   CCE in PIO mode, with indirect buffers in the PCI GART.
 
-Radeon 9200 (`MODEL=rv280`): the desktop at 1280x800 with ATI's drivers
+Mac OS X 10.3.9 on the Radeon 9200 (`macosx1039/run.sh`): the desktop at 1280x800 with ATI's drivers
 (`ATIRadeon8500.kext`, the ATI `ndrv`), the card in the AGP slot. Earlier,
 on the PCI bus: System Profiler shows `ATY,RV280`, 64 MB, ROM
 113-A27503-201; OpenGL lists ATI's hardware renderer; resolution and depth
