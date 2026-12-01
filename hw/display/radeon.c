@@ -2516,8 +2516,15 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
                               (data & GMC_SRC_DATATYPE2) >> 9 |
                               (s->regs.dp_datatype & DP_HOST_BIG_ENDIAN_EN);
         s->regs.dp_mix = (data & GMC_ROP3_MASK) | (data & 0x7000000) >> 16;
-        /* it sets Y top to bottom, X stays as it was */
-        s->regs.dp_cntl |= DST_Y_TOP_TO_BOTTOM;
+        /*
+         * It sets the directions to left to right and top to bottom: a
+         * blit in reverse writes DP_CNTL after it (X.Org, Linux's radeonfb).
+         * ATI's Mac OS X Radeon 7000 driver clears DP_CNTL once and then
+         * blits from top left corners after a write of this register;
+         * AIX 5.3's X server and AmigaOS 4.1 set DP_CNTL and do not write
+         * this register between it and their blits.
+         */
+        s->regs.dp_cntl |= DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
         if (data & GMC_WRITE_MASK_SET) {
             s->regs.dp_write_mask = UINT32_MAX;
             s->regs.clr_cmp_mask = UINT32_MAX;
@@ -2553,18 +2560,6 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case DST_X_Y:
         s->regs.dst_y = data & 0x3fff;
         s->regs.dst_x = (data >> 16) & 0x3fff;
-        /*
-         * DST_X_Y takes the top left corner: it sets the directions to left
-         * to right and top to bottom, and a reverse blit sets DP_CNTL after
-         * it (AmigaOS 4.1 does). ATI's Mac OS X Radeon 7000 driver clears
-         * DP_CNTL once and then blits from the top left corner with it.
-         * The driver writes it so through the CP too. The CP's type 3 2D
-         * packets give top left corners and set the directions themselves
-         * (radeon_cp.c).
-         */
-        if (!s->cp.in_pkt3) {
-            s->regs.dp_cntl |= DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
-        }
         break;
     case DST_WIDTH_HEIGHT:
         s->regs.dst_height = data & 0x3fff;

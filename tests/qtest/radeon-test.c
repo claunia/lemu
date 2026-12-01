@@ -18,9 +18,20 @@
 #define GEN_INT_CNTL        0x0040
 #define GEN_INT_STATUS      0x0044
 #define CSQ_APER_PRIMARY    0x1000
+#define DP_GUI_MASTER_CNTL  0x146c
+#define SRC_PITCH_OFFSET    0x1428
+#define DST_PITCH_OFFSET    0x142c
+#define SRC_X_Y             0x1590
 #define DST_X_Y             0x1594
+#define DST_WIDTH_HEIGHT    0x1598
 #define DP_CNTL             0x16c0
+#define DP_DATATYPE         0x16c4
+#define DP_MIX              0x16c8
+#define DP_WRITE_MASK       0x16cc
+#define DP_CNTL_XDIR_YDIR_YMAJOR 0x16d0
 #define DEFAULT_SC_BOTTOM_RIGHT 0x16e8
+#define SC_TOP_LEFT         0x16ec
+#define SC_BOTTOM_RIGHT     0x16f0
 #define PP_CNTL             0x1c38
 
 #define GMC_SRC_PITCH_OFFSET 0x00000001
@@ -140,25 +151,6 @@ static void test_csq_recursion(void)
     reg(&t, PP_CNTL, 0xcafe);
     g_assert_cmphex(rd(&t, PP_CNTL), ==, 0xcafe);
     stop(&t);
-}
-
-/*
- * DST_X_Y takes a top left corner: it sets the 2D directions to left to
- * right and top to bottom. A reverse blit writes DP_CNTL after it.
- */
-static void test_dst_x_y(void)
-{
-    Ctx t;
-
-    for (int i = 0; i < ARRAY_SIZE(models); i++) {
-        start(&t, models[i]);
-        reg(&t, DP_CNTL, 0);
-        reg(&t, DST_X_Y, 10 << 16 | 20);
-        g_assert_cmphex(rd(&t, DP_CNTL) & 3, ==, 3);
-        reg(&t, DP_CNTL, 1);
-        g_assert_cmphex(rd(&t, DP_CNTL) & 3, ==, 1);
-        stop(&t);
-    }
 }
 
 /* the frame timer runs all the time and sets the status bits every frame */
@@ -675,6 +667,65 @@ static void test_bitblt_overlap(void)
     }
 }
 
+/*
+ * The 2D directions: a DP_GUI_MASTER_CNTL write sets them left to right
+ * and top to bottom, as ATI's Mac OS X Radeon 7000 driver needs (it clears
+ * DP_CNTL once and blits from top left corners). DST_X_Y leaves them:
+ * AIX 5.3's X server sets DP_CNTL_XDIR_YDIR_YMAJOR, then copies down and
+ * right from the bottom right corners; AmigaOS 4.1 writes DST_X_Y first
+ * and DP_CNTL after it.
+ */
+static void test_blit_directions(void)
+{
+    const int sx = 4, sy = 4, dx = 9, dy = 11, w = 16, h = 16;
+    QPCIBar fb;
+    Ctx t;
+
+    for (int i = 0; i < ARRAY_SIZE(models); i++) {
+        start(&t, models[i]);
+        fb = qpci_iomap(t.dev, 0, NULL);
+        reg(&t, MC_FB_LOCATION, 0x00ff0000);
+
+        reg(&t, DP_CNTL, 0);
+        reg(&t, DP_GUI_MASTER_CNTL, 0x72cc36f0 | GMC_DST_CLIP);
+        g_assert_cmphex(rd(&t, DP_CNTL) & 3, ==, 3);
+
+        reg(&t, DST_X_Y, 10 << 16 | 20);
+        reg(&t, DP_CNTL, 0);
+        reg(&t, DST_X_Y, 10 << 16 | 20);
+        g_assert_cmphex(rd(&t, DP_CNTL) & 3, ==, 0);
+
+        /* AIX's copy of an overlapping square down and right */
+        for (int y = 0; y < BLT_SIZE; y++) {
+            for (int x = 0; x < BLT_SIZE; x++) {
+                fbw(&t, fb, (y * BLT_PITCH + x) * 4, blt_pixel(x, y));
+            }
+        }
+        reg(&t, SRC_PITCH_OFFSET, (BLT_PITCH * 4 / 64) << 22);
+        reg(&t, DST_PITCH_OFFSET, (BLT_PITCH * 4 / 64) << 22);
+        reg(&t, SC_TOP_LEFT, 0);
+        reg(&t, SC_BOTTOM_RIGHT, BLT_SIZE << 16 | BLT_SIZE);
+        reg(&t, DP_MIX, 0xcc0000);
+        reg(&t, DP_DATATYPE, 0x30d06);
+        reg(&t, DP_WRITE_MASK, UINT32_MAX);
+        reg(&t, DP_CNTL_XDIR_YDIR_YMAJOR, 0);
+        reg(&t, SRC_X_Y, (sx + w - 1) << 16 | (sy + h - 1));
+        reg(&t, DST_X_Y, (dx + w - 1) << 16 | (dy + h - 1));
+        reg(&t, DST_WIDTH_HEIGHT, w << 16 | h);
+        for (int y = 0; y < BLT_SIZE; y++) {
+            for (int x = 0; x < BLT_SIZE; x++) {
+                bool in = x >= dx && x < dx + w && y >= dy && y < dy + h;
+                uint32_t want = in ? blt_pixel(x - dx + sx, y - dy + sy) :
+                                     blt_pixel(x, y);
+
+                g_assert_cmphex(fbr(&t, fb, (y * BLT_PITCH + x) * 4), ==,
+                                want);
+            }
+        }
+        stop(&t);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -685,8 +736,8 @@ int main(int argc, char **argv)
     qtest_add_func("/radeon/sw-int", test_sw_int);
     qtest_add_func("/radeon/csq-recursion", test_csq_recursion);
     qtest_add_func("/radeon/vblank", test_vblank);
-    qtest_add_func("/radeon/dst-x-y", test_dst_x_y);
     qtest_add_func("/radeon/bitblt-overlap", test_bitblt_overlap);
+    qtest_add_func("/radeon/blit-directions", test_blit_directions);
     qtest_add_data_func("/radeon/rv100/migration", "rv100", test_migration);
     qtest_add_data_func("/radeon/rv280/migration", "rv280", test_migration);
     return g_test_run();

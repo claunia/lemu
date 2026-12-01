@@ -214,7 +214,6 @@ typedef struct RadeonCPState {
     uint32_t soft_reset;
     bool rptr_addr_set; /* the driver gave CP_RB_RPTR_ADDR */
     bool in_reg;        /* a packet is writing a register */
-    bool in_pkt3;       /* a type 3 packet runs */
     bool running;
     RadeonCPParser ring;    /* the ring, and the primary PIO aperture */
     RadeonCPParser ib;      /* the indirect PIO aperture */
