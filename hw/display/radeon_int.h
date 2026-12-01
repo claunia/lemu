@@ -254,6 +254,17 @@ typedef struct RadeonSurfAper {
     unsigned int tile;  /* as DST_TILE: 1 macro, 3 macro and micro */
 } RadeonSurfAper;
 
+/*
+ * Aperture n as the CPU sees it when its swap is not the one the video
+ * memory is kept in: Mac OS X turns the 32 bit swap on for aperture 1 only
+ * and writes its cursor and textures through aperture 0
+ */
+typedef struct RadeonAperSwap {
+    MemoryRegion mr;
+    struct RadeonState *s;
+    int xm;             /* the byte address mask between the two */
+} RadeonAperSwap;
+
 #define ATI_PORT_DWORDS 0x4000
 
 /* the memory of the transform and lighting engine, and its write ports */
@@ -357,6 +368,7 @@ struct RadeonState {
      * of them that turns its linear addresses into tiled ones
      */
     RadeonSurfAper surf_aper[ATI_SURFACES];
+    RadeonAperSwap aper_swap[2];
     /* the tile row that CRTC_OFFSET_CNTL gives the display, and its scan */
     uint8_t crtc_tile_line_active;
     struct {
@@ -406,6 +418,7 @@ bool radeon_tile_offset(uint32_t base, uint32_t pitch, unsigned int cpp,
                         unsigned int tile, uint32_t xbyte, uint32_t y,
                         uint64_t *offset);
 void radeon_surface_update(RadeonState *s);
+void radeon_aper_swap_update(RadeonState *s);
 void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d,
                       uint32_t n);
 bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,

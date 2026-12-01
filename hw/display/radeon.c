@@ -715,6 +715,132 @@ void radeon_surface_update(RadeonState *s)
         }
         memory_region_set_enabled(&a->mr, on);
     }
+    radeon_aper_swap_update(s);
+    memory_region_transaction_commit();
+}
+
+/*
+ * A byte of the video memory as aperture n shows it: through a tiled
+ * surface, as is in an untiled one (whose swap is the same for both
+ * apertures), else with the bytes moved by the difference of the swaps
+ */
+static uint8_t *radeon_aper_swap_byte(RadeonAperSwap *a, uint32_t off,
+                                      RadeonSurfAper **tiled)
+{
+    RadeonState *s = a->s;
+    uint32_t lo, hi;
+    int n, xm;
+
+    *tiled = NULL;
+    for (n = 0; n < ATI_SURFACES; n++) {
+        RadeonSurfAper *t = &s->surf_aper[n];
+
+        if (t->mr.enabled && off >= t->lo && off <= t->hi) {
+            *tiled = t;
+            return NULL;
+        }
+        if (radeon_surface(s, n, &lo, &hi, &xm) && off >= lo && off <= hi) {
+            return &s->vga.vram_ptr[off];
+        }
+    }
+    return &s->vga.vram_ptr[off ^ a->xm];
+}
+
+static uint64_t radeon_aper_swap_read(void *opaque, hwaddr addr,
+                                      unsigned int size)
+{
+    RadeonAperSwap *a = opaque;
+    uint64_t value = 0;
+
+    for (unsigned int i = 0; i < size; i++) {
+        uint32_t off = addr + i;
+        RadeonSurfAper *t;
+        uint8_t *p, byte = 0xff;
+
+        if (off < a->s->vga.vram_size) {
+            p = radeon_aper_swap_byte(a, off, &t);
+            byte = p ? *p : radeon_surf_aper_read(t, off - t->lo, 1);
+        }
+        value |= (uint64_t)byte << (i * 8);
+    }
+    return value;
+}
+
+static void radeon_aper_swap_write(void *opaque, hwaddr addr, uint64_t value,
+                                   unsigned int size)
+{
+    RadeonAperSwap *a = opaque;
+
+    for (unsigned int i = 0; i < size; i++) {
+        uint32_t off = addr + i;
+        RadeonSurfAper *t;
+        uint8_t *p;
+
+        if (off >= a->s->vga.vram_size) {
+            continue;
+        }
+        p = radeon_aper_swap_byte(a, off, &t);
+        if (p) {
+            *p = value >> (i * 8);
+            memory_region_set_dirty(&a->s->vga.vram,
+                                    p - a->s->vga.vram_ptr, 1);
+        } else {
+            radeon_surf_aper_write(t, off - t->lo, (value >> (i * 8)) & 0xff,
+                                   1);
+        }
+    }
+}
+
+static const MemoryRegionOps radeon_aper_swap_ops = {
+    .read = radeon_aper_swap_read,
+    .write = radeon_aper_swap_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
+/*
+ * The swap of aperture n alone: the SURFACE_CNTL bits when the driver uses
+ * them, else those of CONFIG_CNTL
+ */
+static int radeon_aper_xm(RadeonState *s, int n)
+{
+    uint32_t v = s->regs.surface_cntl;
+
+    if (v & (NONSURF_AP0_SWP_32BPP | NONSURF_AP0_SWP_16BPP |
+             NONSURF_AP1_SWP_32BPP | NONSURF_AP1_SWP_16BPP)) {
+        v >>= n * 2;
+        return v & NONSURF_AP0_SWP_32BPP ? 3 :
+               v & NONSURF_AP0_SWP_16BPP ? 1 : 0;
+    }
+    switch ((s->regs.config_cntl >> (n * 2)) & 3) {
+    case 1:
+        return 1;
+    case 2:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * The video memory is kept in the order of the swap radeon_nonsurf_xm()
+ * picks; an aperture with another swap goes through its converter
+ */
+void radeon_aper_swap_update(RadeonState *s)
+{
+    int kept = radeon_nonsurf_xm(s);
+
+    memory_region_transaction_begin();
+    for (int n = 0; n < 2; n++) {
+        RadeonAperSwap *a = &s->aper_swap[n];
+
+        if (!a->s) {
+            continue;
+        }
+        a->xm = kept ^ radeon_aper_xm(s, n);
+        memory_region_set_enabled(&a->mr, a->xm != 0);
+    }
     memory_region_transaction_commit();
 }
 
@@ -2195,6 +2321,7 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
 
         s->regs.config_cntl = data;
         radeon_nonsurf_reswap(s, xm, radeon_nonsurf_xm(s));
+        radeon_aper_swap_update(s);
         break;
     }
     case 0x2200 ... 0x220f: /* SE_TCL_VECTOR/SCALAR_INDX/DATA_REG */
@@ -3069,6 +3196,24 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
                                  &s->vram_view, 0, vga->vram_size);
         memory_region_add_subregion(&s->linear_aper, s->linear_aper_sz / 2,
                                     &s->aper1);
+    }
+    for (int n = 0; n < 2; n++) {
+        RadeonAperSwap *a = &s->aper_swap[n];
+        uint64_t size = n ? (vga->vram_size <= s->linear_aper_sz / 2 ?
+                             vga->vram_size : 0) :
+                            MIN(vga->vram_size, s->linear_aper_sz);
+
+        if (!size) {
+            continue;
+        }
+        a->s = s;
+        memory_region_init_io(&a->mr, OBJECT(dev), &radeon_aper_swap_ops, a,
+                              n ? "radeon-aperture1-swap" :
+                                  "radeon-aperture0-swap", size);
+        memory_region_set_enabled(&a->mr, false);
+        memory_region_add_subregion_overlap(&s->linear_aper,
+                                            n ? s->linear_aper_sz / 2 : 0,
+                                            &a->mr, 1);
     }
 
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->linear_aper);
