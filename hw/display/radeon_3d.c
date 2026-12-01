@@ -1891,10 +1891,12 @@ static void radeon_shade(ATI3DCtx *c, int x, int y, ATIFrag *f)
     }
     if (c->r200) {
         /*
-         * The stages work on the registers; R0 starts as texture 0. With
-         * no stage, the diffuse colour goes through.
+         * The stages work on the registers; R0 starts as texture 0, and
+         * what R0 holds at the end comes out. With no stage, texture 0
+         * goes through if it is on (ATI's fglrx copies textures so, with
+         * TEX_0_ENABLE alone), and the diffuse colour if not.
          */
-        bool staged = false;
+        bool staged = c->tex[0].enabled;
 
         for (n = 0; n < c->units; n++) {
             if (c->pp_cntl & PP_TEX_BLEND_ENABLE(n)) {
