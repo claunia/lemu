@@ -136,8 +136,21 @@ Mac OS 9.0.4, 9.1 and 9.2.2 boot to the Finder on the Rage 128 Pro (with
 its Mac ROM, at 800x600 in millions of colours), but the Finder then takes
 no input: ATI's 3D Accelerator (RAVE) waits in a loop on ATIResManager,
 which never registers the card, and ATI's 2D accelerator does no drawing
-after it resets the engine. With `-vga std` the same disks work. A
-`radeon,model=rv100` stops earlier, during the extensions.
+after it resets the engine. With `-vga std` the same disks work.
+
+On a Radeon 7000 (`radeon,model=rv100`, with its Mac ROM) Mac OS 9.0.4,
+9.1 and 9.2.2 boot to a Finder that takes the mouse and the keyboard,
+with ATI's 2D acceleration: menus and window drags. On 9.1 and 9.2.2
+System Profiler lists ATI's extensions (ATI Resource Manager, ATI Radeon
+3D Accelerator, ATI Driver Update, ATI Video Accelerator), and on 9.2.2
+Monitors switches depths and resolutions. A Radeon 9200 (`rv280`) gets to
+the Finder on 9.2.2 too. The Radeon needed:
+
+- bus mastering from the firmware: ATI's drivers never set it, and read
+  their PCI GART table and write back their scratch registers by DMA;
+- `MC_FB_LOCATION` written in two 16-bit halves;
+- the `RBBM_GUICNTL` host data swap only on the CPU's own writes, not on
+  the words of a `HOSTDATA_BLT` packet.
 
 ## Not done
 
