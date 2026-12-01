@@ -833,13 +833,16 @@ static void ati_es1000_crtc_2d(void)
     qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DEFAULT_SC_BOTTOM_RIGHT,
                  0x1fff1fff);
 
-    /* GUI master writes force Y positive on Radeon but leave X unchanged. */
+    /*
+     * GUI master writes set both directions positive: ATI's Mac OS X
+     * Radeon 7000 driver clears DP_CNTL once and blits left to right.
+     */
     qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DP_CNTL, 0);
     qtest_writel(qts, IA64_RV100_MMIO_BASE + ATI_DP_GUI_MASTER_CNTL,
                  ATI_GMC_SRC_PITCH | ATI_GMC_DST_PITCH |
                  ATI_GMC_SRC_CLIPPING | ATI_GMC_DST_CLIPPING);
     g_assert_cmphex(qtest_readl(qts, IA64_RV100_MMIO_BASE + ATI_DP_CNTL),
-                    ==, ATI_DST_RTL_TTB);
+                    ==, ATI_DST_LTR_TTB);
     g_assert_cmphex(qtest_readl(qts, IA64_RV100_MMIO_BASE +
                                 ATI_GPIO_VGA_DDC) & 0x300, ==, 0x300);
     ati_ddc_start(qts);
@@ -3992,9 +3995,9 @@ static void ati_reverse_overlap_blit(void)
                      ATI_GMC_DST_CLIPPING | ATI_GMC_DST_8BPP |
                      ATI_GMC_SRC_COLOR | ATI_GMC_ROP3_SRCCOPY |
                      ATI_GMC_DP_SRC_RECT);
+        /* the GUI master write sets both directions forward */
         g_assert_cmphex(qtest_readl(qts, mmio + ATI_DP_CNTL), ==,
-                        devices[device].inclusive_scissor ?
-                        ATI_DST_LTR_TTB : ATI_DST_RTL_TTB);
+                        ATI_DST_LTR_TTB);
 
         /* Rightward overlap is safe only when pixels are visited RTL. */
         memcpy(expected, initial, sizeof(expected));
@@ -6656,8 +6659,6 @@ static void ati_radeon_2d_overlap_copy(QTestState *qts, bool reverse)
     qtest_writel(qts, mmio + ATI_SC_BOTTOM_RIGHT, (1U << 16) | 69U);
     qtest_writel(qts, mmio + ATI_SRC_SC_BOTTOM_RIGHT,
                  (1U << 16) | 68U);
-    qtest_writel(qts, mmio + ATI_DP_CNTL,
-                 reverse ? ATI_DST_RTL_TTB : ATI_DST_LTR_TTB);
     qtest_writel(qts, mmio + ATI_DP_GUI_MASTER_CNTL,
                  ATI_GMC_WR_MSK_DIS | ATI_GMC_CLR_CMP_DIS |
                  ATI_GMC_SRC_PITCH | ATI_GMC_DST_PITCH |
@@ -6665,6 +6666,9 @@ static void ati_radeon_2d_overlap_copy(QTestState *qts, bool reverse)
                  ATI_GMC_BRUSH_NONE | ATI_GMC_DST_32BPP |
                  ATI_GMC_SRC_COLOR | ATI_GMC_ROP3_SRCCOPY |
                  ATI_GMC_DP_SRC_RECT);
+    /* after DP_GUI_MASTER_CNTL, which sets both directions forward */
+    qtest_writel(qts, mmio + ATI_DP_CNTL,
+                 reverse ? ATI_DST_RTL_TTB : ATI_DST_LTR_TTB);
     qtest_writel(qts, mmio + ATI_SRC_X, source_x);
     qtest_writel(qts, mmio + ATI_SRC_Y, 0);
     qtest_writel(qts, mmio + ATI_DST_X, destination_x);

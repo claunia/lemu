@@ -1430,7 +1430,7 @@ static void radeon_cp_pause(RadeonState *s)
 static bool radeon_cp_exec(RadeonState *s, RadeonCPParser *p, bool budget)
 {
     uint64_t cost = radeon_cp_cost(s, CP_PKT3_OPCODE(p->hdr), p->buf, p->pos);
-    bool ok, in_pkt3;
+    bool ok;
 
     if (budget && s->cp.slice_packets && s->cp.work - (int64_t)cost < 0) {
         radeon_cp_pause(s);
@@ -1439,10 +1439,7 @@ static bool radeon_cp_exec(RadeonState *s, RadeonCPParser *p, bool budget)
     s->cp.work -= cost;
     s->cp.slice_packets++;
     p->ready = false;
-    in_pkt3 = s->cp.in_pkt3;
-    s->cp.in_pkt3 = true;
     ok = radeon_cp_type3(s, p->hdr, p->buf, p->pos);
-    s->cp.in_pkt3 = in_pkt3;
     if (!ok) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "radeon_cp: packet 0x%02x of %u dwords rejected\n",
