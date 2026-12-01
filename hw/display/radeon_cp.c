@@ -160,15 +160,26 @@ bool radeon_gpu_vram_offset(RadeonState *s, uint32_t gpu_addr, uint32_t *off)
 }
 
 /*
+ * Where a bus address goes: through the AGP bridge's GART for an AGP
+ * transfer when the card is on an AGP bus, onto the PCI bus otherwise.
+ */
+static AddressSpace *radeon_bus_as(RadeonState *s, bool agp)
+{
+    return agp && s->agp_gart ? &s->agp_as : pci_get_address_space(&s->dev);
+}
+
+/*
  * Translate one GPU address to either a VRAM offset or a bus address.
  * Returns the number of bytes up to the end of the page, 0 if unmapped.
  */
 static uint32_t radeon_gpu_translate(RadeonState *s, uint32_t addr,
-                                  bool *is_vram, dma_addr_t *out)
+                                  bool *is_vram, dma_addr_t *out,
+                                  bool *is_agp)
 {
     uint32_t start;
     uint32_t left = ATI_GPU_PAGE - (addr & (ATI_GPU_PAGE - 1));
 
+    *is_agp = false;
     if (radeon_range(radeon_mc_fb_location(s), addr, &start)) {
         *is_vram = true;
         *out = radeon_vram_wrap(s, addr - start);
@@ -201,6 +212,7 @@ static uint32_t radeon_gpu_translate(RadeonState *s, uint32_t addr,
     }
     if (radeon_range(s->cp.mc_agp_location, addr, &start)) {
         *is_vram = false;
+        *is_agp = true;
         *out = s->cp.agp_base + (addr - start);
         return left;
     }
@@ -256,16 +268,16 @@ bool radeon_gpu_mapped(RadeonState *s, uint32_t addr, uint32_t len,
                        bool write)
 {
     while (len) {
-        bool vram;
+        bool vram, agp;
         dma_addr_t a;
-        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a);
+        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a, &agp);
 
         if (!n) {
             return false;
         }
         n = MIN(n, len);
         if (vram ? n > s->vga.vram_size - a :
-            !address_space_access_valid(pci_get_address_space(&s->dev), a, n,
+            !address_space_access_valid(radeon_bus_as(s, agp), a, n,
                                         write, MEMTXATTRS_UNSPECIFIED)) {
             return false;
         }
@@ -294,9 +306,9 @@ bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
     uint8_t *p = buf;
 
     while (len) {
-        bool vram;
+        bool vram, agp;
         dma_addr_t a;
-        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a);
+        uint32_t n = radeon_gpu_translate(s, addr, &vram, &a, &agp);
 
         if (!n) {
             qemu_log_mask(LOG_GUEST_ERROR,
@@ -316,7 +328,10 @@ bool radeon_gpu_rw(RadeonState *s, uint32_t addr, void *buf, uint32_t len,
             } else {
                 memcpy(p, s->vga.vram_ptr + a, n);
             }
-        } else if (pci_dma_rw(&s->dev, a, p, n,
+        } else if (agp && s->agp_gart ?
+                   address_space_rw(&s->agp_as, a, MEMTXATTRS_UNSPECIFIED,
+                                    p, n, write) != MEMTX_OK :
+                   pci_dma_rw(&s->dev, a, p, n,
                               write ? DMA_DIRECTION_FROM_DEVICE :
                                       DMA_DIRECTION_TO_DEVICE,
                               MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {

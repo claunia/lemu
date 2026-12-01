@@ -3053,10 +3053,27 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
     pci_register_bar(dev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mm);
 
     /*
+     * On an AGP bus, such as mac99's, the bridge's GART (its "agp-aperture"
+     * link) takes the card's AGP transfers: those to the AGP aperture at
+     * MC_AGP_LOCATION, which go out at AGP_BASE. The card is an AGP one
+     * there unless agp=off.
+     */
+    {
+        Object *host = OBJECT(BUS(pci_get_bus(dev))->parent);
+        Object *gart = object_property_get_link(host, "agp-aperture", NULL);
+
+        s->agp = s->agp_mode == ON_OFF_AUTO_ON ||
+                 (s->agp_mode == ON_OFF_AUTO_AUTO && gart);
+        if (s->agp && gart) {
+            address_space_init(&s->agp_as, MEMORY_REGION(gart), "radeon-agp");
+            s->agp_gart = true;
+        }
+    }
+
+    /*
      * The AGP capability of an AGP card: version 2.0, 1x, 2x and 4x, side
-     * band addressing, a request queue of 48. There is no AGP transfer
-     * mode behind it: the card still does PCI cycles, as it does in a slot
-     * where the host has no GART.
+     * band addressing, a request queue of 48. Behind a bridge without a
+     * GART there is no AGP transfer mode: the card still does PCI cycles.
      */
     if (s->agp) {
         int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, RADEON_AGP_CAP,
@@ -3218,7 +3235,7 @@ static const Property radeon_vga_properties[] = {
     DEFINE_PROP_UINT16("x-subsys-id", RadeonState, subsys_id, 0),
     DEFINE_PROP_UINT8("x-revision", RadeonState, revision, 0),
     DEFINE_PROP_BOOL("guest_hwcursor", RadeonState, cursor_guest_mode, false),
-    DEFINE_PROP_BOOL("agp", RadeonState, agp, false),
+    DEFINE_PROP_ON_OFF_AUTO("agp", RadeonState, agp_mode, ON_OFF_AUTO_AUTO),
     /* this is a debug option, prefer PROP_UINT over PROP_BIT for simplicity */
     DEFINE_PROP_UINT8("x-pixman", RadeonState, use_pixman, DEFAULT_X_PIXMAN),
     DEFINE_PROP_UINT64("x-linear-aper-size", RadeonState, linear_aper_sz, 0),
