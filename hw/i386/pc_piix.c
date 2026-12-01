@@ -317,8 +317,8 @@ static void pc_init1(MachineState *machine, const char *pci_type)
 
         if (vga) {
             if (object_property_find(OBJECT(vga), "agp")) {
-                object_property_set_bool(OBJECT(vga), "agp", true,
-                                         &error_abort);
+                object_property_set_str(OBJECT(vga), "agp", "on",
+                                        &error_abort);
             }
             pci_realize_and_unref(vga, agp_bus, &error_fatal);
         }
