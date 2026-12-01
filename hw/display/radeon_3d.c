@@ -3396,7 +3396,8 @@ const VMStateDescription vmstate_radeon_3d = {
 typedef struct R200TclIn {
     float pos[4];
     float nrm[3];
-    float col[2][4];
+    float col[8][4];
+    float shin[2];              /* SHININESS_0 and _1 */
     float tex[6][4];
 } R200TclIn;
 
@@ -3419,8 +3420,9 @@ static void r200_tcl_in(uint32_t fmt0, uint32_t fmt1, uint32_t vf,
         }
     }
     i += !!(fmt0 & R200_VTX_POINT_SIZE) + !!(fmt0 & R200_VTX_DISCRETE_FOG);
-    i += !!(fmt0 & R200_VTX_SHININESS_0) + !!(fmt0 & R200_VTX_SHININESS_1);
-    for (n = 0; n < 2; n++) {
+    in->shin[0] = fmt0 & R200_VTX_SHININESS_0 ? u2f(d[i++]) : 0.0f;
+    in->shin[1] = fmt0 & R200_VTX_SHININESS_1 ? u2f(d[i++]) : 0.0f;
+    for (n = 0; n < 8; n++) {
         for (k = 0; k < 4; k++) {
             in->col[n][k] = n ? 0.0f : 1.0f;
         }
@@ -3443,9 +3445,7 @@ static void r200_tcl_in(uint32_t fmt0, uint32_t fmt1, uint32_t vf,
         default:
             continue;
         }
-        if (n < 2) {
-            memcpy(in->col[n], tmp, sizeof(tmp));
-        }
+        memcpy(in->col[n], tmp, sizeof(tmp));
     }
     for (n = 0; n < 6; n++) {
         int cnt = (fmt1 >> (n * 3)) & 7;
@@ -3505,7 +3505,7 @@ static const float *r200_tcl_src(RadeonState *s, int src, int which,
         return one;
     case 1:
         return s->tcl.vec[R200_VS_MAT_EMISS(0) + which];
-    case 2 ... 3:
+    case 2 ... 9:
         return in->col[src - 2];
     case 0xf:
         return s->tcl.vec[R200_VS_MAT_EMISS(1) + which];
@@ -3642,6 +3642,19 @@ static void radeon_tcl_light(RadeonState *s, const ATITclLights *L,
     }
 }
 
+/*
+ * The shininess of the front face, as FRONT_SHININESS_SOURCE in
+ * LIGHT_MODEL_CTL_0 picks it: material 0 or 1, or the vertex's
+ * SHININESS_0 or _1. ATI's fglrx takes it from the vertex.
+ */
+static float r200_tcl_shininess(RadeonState *s, const R200TclIn *in)
+{
+    int src = (r3d(s, R200_SE_TCL_LIGHT_MODEL_CTL_0) >> 11) & 3;
+
+    return src >= 2 ? in->shin[src - 2] :
+           s->tcl.scl[R200_SS_MAT_SHININESS(src)];
+}
+
 static void r200_tcl_light(RadeonState *s, const R200TclIn *in,
                            const float eye[4], const float nrm[3],
                            float col[4], float spec[4])
@@ -3654,7 +3667,7 @@ static void r200_tcl_light(RadeonState *s, const R200TclIn *in,
         .dif = r200_tcl_src(s, (lm1 >> 8) & 0xf, 2, in),
         .spc = r200_tcl_src(s, (lm1 >> 12) & 0xf, 3, in),
         .gamb = s->tcl.vec[R200_VS_GLOBAL_AMBIENT],
-        .shin = s->tcl.scl[R200_SS_MAT_SHININESS(0)],
+        .shin = r200_tcl_shininess(s, in),
         .vs_amb = R200_VS_LIGHT_AMBIENT,
         .vs_dif = R200_VS_LIGHT_DIFFUSE,
         .vs_spc = R200_VS_LIGHT_SPECULAR,
@@ -3923,6 +3936,10 @@ static void radeon_aos_gather(const RadeonTCLState *t, uint32_t *const *arr,
  * format, with the byte swap of SE_VAP_CNTL_STATUS (SE_CNTL_STATUS on the
  * R100), then go through the TCL if it is on.
  */
+static void r200_draw_buf(RadeonState *s, uint32_t fmt0, uint32_t fmt1,
+                          uint32_t vf, const uint32_t *buf, uint32_t count,
+                          uint32_t size);
+
 static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
                          const uint32_t *idx, uint32_t nidx)
 {
@@ -3936,8 +3953,6 @@ static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
     uint32_t *arr[ATI_AOS_MAX] = { NULL }, *buf;
     R200Attr attr[32] = { 0 };
     int nattr;
-    ATI3DCtx c;
-    ATIVertex *v;
 
     if (idx) {
         count = MIN(count, nidx * radeon_vf_per_dword(vf));
@@ -4037,15 +4052,29 @@ static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
         g_free(buf);
         return;
     }
+    r200_draw_buf(s, fmt0, fmt1, vf, buf, count, size);
+    g_free(buf);
+}
+
+/*
+ * Draws count vertices of the R200, size dwords each in the layout of
+ * SE_VTX_FMT_0 and _1, through the TCL if SE_VAP_CNTL turns it on.
+ */
+static void r200_draw_buf(RadeonState *s, uint32_t fmt0, uint32_t fmt1,
+                          uint32_t vf, const uint32_t *buf, uint32_t count,
+                          uint32_t size)
+{
+    ATI3DCtx c;
+    ATIVertex *v;
+    uint32_t i;
+
     if (!(r3d(s, R200_SE_VAP_CNTL) & R200_VAP_TCL_ENABLE)) {
         /* already transformed: the arrays hold the vertices to draw */
         radeon_3d_draw(s, fmt0, (vf & 0xffff) | count << 16, buf,
                     count * size, NULL, 0);
-        g_free(buf);
         return;
     }
     if (!radeon_3d_setup(s, &c)) {
-        g_free(buf);
         return;
     }
     c.tcl = true;
@@ -4068,7 +4097,6 @@ static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
     trace_radeon_3d_draw(VF_PRIM(vf), count, fmt0, c.tex[0].enabled);
     radeon_prims(&c, VF_PRIM(vf), v, count);
     g_free(v);
-    g_free(buf);
     radeon_3d_finish(&c);
 }
 
@@ -4544,6 +4572,8 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
             radeon_draw_aos(s, d[0], d[1], d + 2, n - 2);
         }
         break;
+    case 0x37: /* 3D_CLEAR_HIZ: no hierarchical Z here to clear */
+        break;
     case 0x32: /* 3D_CLEAR_ZMASK: first tile, tiles, clear pattern */
         if (n >= 2) {
             radeon_clear_zmask(s, d[0], d[1]);
@@ -4591,6 +4621,197 @@ void radeon_3d_packet(RadeonState *s, uint8_t op, const uint32_t *d, uint32_t n)
 #define R3D_SE_PORT_DATA0       0x2000
 #define R3D_SE_PORT_DATA_END    0x207c
 #define R3D_SE_VF_CNTL          0x2084
+
+/*
+ * The R200's vertex state, the immediate mode of its TCL: the attributes
+ * of the next vertex sit in registers (SE_VTX_ST_*), and a write to the
+ * last component of a position makes a vertex of them, in the layout that
+ * SE_VTX_FMT_0 and _1 give. SE_VF_CNTL starts a primitive (the vertex
+ * walk is 0 and the count too), SE_VTX_ST_END_OF_PKT draws it. ATI's
+ * fglrx draws glBegin and glEnd so, with the TCL on.
+ */
+#define R200_SE_VTX_ST_FIRST            0x2300
+#define R200_SE_VTX_ST_POS_0_W_4        0x230c
+#define R200_SE_VTX_ST_NORM_0_X         0x2310
+#define R200_SE_VTX_ST_CLR_0_R          0x2320  /* RGBA floats, 8 colours */
+#define R200_SE_VTX_ST_TEX_0_S          0x23a0  /* STRQ, 6 units */
+#define R200_SE_VTX_ST_PNT_SPRT_SZ      0x2400
+#define R200_SE_VTX_ST_DISC_FOG         0x2404
+#define R200_SE_VTX_ST_SHININESS_0      0x2408
+#define R200_SE_VTX_ST_SHININESS_1      0x240c
+#define R200_SE_VTX_ST_BLND_WT_0        0x2410
+#define R200_SE_VTX_ST_USR_CLR_0_R      0x2440  /* RGBA floats, 2 colours */
+#define R200_SE_VTX_ST_CLR_0_PKD        0x2460  /* 8 colours */
+#define R200_SE_VTX_ST_CLR_7_PKD        0x247c
+#define R200_SE_VTX_ST_POS_0_X_2        0x2480
+#define R200_SE_VTX_ST_POS_0_Y_2        0x2484
+#define R200_SE_VTX_ST_USR_CLR_PKD      0x248c
+#define R200_SE_VTX_ST_POS_0_X_3        0x2490
+#define R200_SE_VTX_ST_POS_0_Z_3        0x2498
+#define R200_SE_VTX_ST_END_OF_PKT       0x249c
+/*
+ * SE_VTX_STATE_CNTL: where each colour of a vertex comes from, two bits
+ * a colour: its own registers (0), or user colour 0 or 1 (1, 2). fglrx
+ * points all of them at user colour 0, which glColor writes, when the
+ * colour material follows glColor.
+ */
+#define R200_SE_VTX_STATE_CNTL          0x2180
+
+static uint32_t r200_st_pack(const float c[4], bool rgba)
+{
+    uint32_t b[4];
+    int k;
+
+    for (k = 0; k < 4; k++) {
+        b[k] = lrintf(clampf(c[k]) * 255.0f);
+    }
+    return rgba ? b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24 :
+                  b[2] | b[1] << 8 | b[0] << 16 | b[3] << 24;
+}
+
+static void r200_st_vertex(RadeonState *s, const float pos[4])
+{
+    RadeonTCLState *t = &s->tcl;
+    uint32_t fmt0 = r3d(s, R200_SE_VTX_FMT_0);
+    uint32_t fmt1 = r3d(s, R200_SE_VTX_FMT_1);
+    bool rgba = r3d(s, R3D_SE_VF_CNTL) & VF_COLOR_ORDER_RGBA;
+    uint32_t size = r200_vtx_dwords(fmt0, fmt1);
+    uint32_t *d;
+    int n, k;
+
+    if (size != t->st_size) {
+        /* another format: the vertices so far cannot go with these */
+        t->st_count = t->st_dwords = 0;
+        t->st_size = size;
+    }
+    if (t->st_count >= ATI_3D_MAX_VERTS) {
+        return;
+    }
+    if (t->st_dwords + size > t->st_alloc) {
+        t->st_alloc = MAX(t->st_alloc * 2, 64 * size);
+        t->st_buf = g_renew(uint32_t, t->st_buf, t->st_alloc);
+    }
+    d = t->st_buf + t->st_dwords;
+    *d++ = f2u(pos[0]);
+    *d++ = f2u(pos[1]);
+    if (fmt0 & R200_VTX_Z0) {
+        *d++ = f2u(pos[2]);
+    }
+    if (fmt0 & R200_VTX_W0) {
+        *d++ = f2u(pos[3]);
+    }
+    for (k = 0; k < R200_VTX_WEIGHTS(fmt0); k++) {
+        *d++ = r3d(s, R200_SE_VTX_ST_BLND_WT_0 + (k & 3) * 4);
+    }
+    if (fmt0 & R200_VTX_N0) {
+        for (k = 0; k < 3; k++) {
+            *d++ = r3d(s, R200_SE_VTX_ST_NORM_0_X + k * 4);
+        }
+    }
+    if (fmt0 & R200_VTX_POINT_SIZE) {
+        *d++ = r3d(s, R200_SE_VTX_ST_PNT_SPRT_SZ);
+    }
+    if (fmt0 & R200_VTX_DISCRETE_FOG) {
+        *d++ = r3d(s, R200_SE_VTX_ST_DISC_FOG);
+    }
+    if (fmt0 & R200_VTX_SHININESS_0) {
+        *d++ = r3d(s, R200_SE_VTX_ST_SHININESS_0);
+    }
+    if (fmt0 & R200_VTX_SHININESS_1) {
+        *d++ = r3d(s, R200_SE_VTX_ST_SHININESS_1);
+    }
+    for (n = 0; n < 8; n++) {
+        int src = (r3d(s, R200_SE_VTX_STATE_CNTL) >> (n * 2)) & 3;
+        uint32_t reg = src == 1 || src == 2 ?
+                       R200_SE_VTX_ST_USR_CLR_0_R + (src - 1) * 16 :
+                       R200_SE_VTX_ST_CLR_0_R + n * 16;
+        float c[4];
+
+        switch (R200_VTX_COLOR(fmt0, n)) {
+        case 1:
+            for (k = 0; k < 4; k++) {
+                c[k] = u2f(r3d(s, reg + k * 4));
+            }
+            *d++ = r200_st_pack(c, rgba);
+            break;
+        case 2:
+        case 3:
+            /* without VF_COLOR_ORDER_RGBA blue comes first */
+            for (k = 0; k < (R200_VTX_COLOR(fmt0, n) == 3 ? 4 : 3); k++) {
+                *d++ = r3d(s, reg + (k < 3 && !rgba ? 2 - k : k) * 4);
+            }
+            break;
+        }
+    }
+    for (n = 0; n < 6; n++) {
+        int cnt = (fmt1 >> (n * 3)) & 7;
+
+        for (k = 0; k < cnt; k++) {
+            *d++ = k < 4 ? r3d(s, R200_SE_VTX_ST_TEX_0_S + n * 16 + k * 4) :
+                           0;
+        }
+    }
+    t->st_dwords += size;
+    t->st_count++;
+}
+
+/* a write to a vertex state register; false if it is not one */
+static bool r200_st_write(RadeonState *s, hwaddr addr, uint32_t data)
+{
+    RadeonTCLState *t = &s->tcl;
+    float pos[4] = { 0, 0, 0, 1 };
+    int k;
+
+    if (addr < R200_SE_VTX_ST_FIRST || addr > R200_SE_VTX_ST_END_OF_PKT ||
+        (addr & 3)) {
+        return false;
+    }
+    s->mmregs[addr / 4] = data;
+    switch (addr) {
+    case R200_SE_VTX_ST_POS_0_W_4:
+        for (k = 0; k < 4; k++) {
+            pos[k] = u2f(r3d(s, R200_SE_VTX_ST_FIRST + k * 4));
+        }
+        r200_st_vertex(s, pos);
+        break;
+    case R200_SE_VTX_ST_POS_0_Y_2:
+        pos[0] = u2f(r3d(s, R200_SE_VTX_ST_POS_0_X_2));
+        pos[1] = u2f(data);
+        r200_st_vertex(s, pos);
+        break;
+    case R200_SE_VTX_ST_POS_0_Z_3:
+        for (k = 0; k < 3; k++) {
+            pos[k] = u2f(r3d(s, R200_SE_VTX_ST_POS_0_X_3 + k * 4));
+        }
+        r200_st_vertex(s, pos);
+        break;
+    case R200_SE_VTX_ST_CLR_0_PKD ... R200_SE_VTX_ST_CLR_7_PKD:
+    case R200_SE_VTX_ST_USR_CLR_PKD: {
+        /* a packed colour sets the floats of that colour */
+        uint32_t reg = addr == R200_SE_VTX_ST_USR_CLR_PKD ?
+                       R200_SE_VTX_ST_USR_CLR_0_R :
+                       R200_SE_VTX_ST_CLR_0_R +
+                       (addr - R200_SE_VTX_ST_CLR_0_PKD) * 4;
+        float c[4];
+
+        radeon_unpack_color(data, r3d(s, R3D_SE_VF_CNTL) &
+                                  VF_COLOR_ORDER_RGBA, c);
+        for (k = 0; k < 4; k++) {
+            s->mmregs[reg / 4 + k] = f2u(c[k]);
+        }
+        break;
+    }
+    case R200_SE_VTX_ST_END_OF_PKT:
+        if (t->st_count) {
+            r200_draw_buf(s, r3d(s, R200_SE_VTX_FMT_0),
+                          r3d(s, R200_SE_VTX_FMT_1), r3d(s, R3D_SE_VF_CNTL),
+                          t->st_buf, t->st_count, t->st_size);
+        }
+        t->st_count = t->st_dwords = 0;
+        break;
+    }
+    return true;
+}
 
 bool radeon_3d_mm_read(RadeonState *s, hwaddr addr, unsigned size,
                        uint32_t *val)
@@ -4640,6 +4861,7 @@ bool radeon_3d_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
         t->port_count = 0;
         t->port_expected = MIN((uint64_t)VF_NUM_VERTICES(data) * vsize,
                                ATI_PORT_DWORDS);
+        t->st_count = t->st_dwords = 0;
         return true;
     }
     case R200_SE_VTX_AOS_FIRST ... R200_SE_VTX_AOS_LAST:
@@ -4657,6 +4879,11 @@ bool radeon_3d_mm_write(RadeonState *s, hwaddr addr, uint32_t data,
                          (R200_SE_VTX_AOS_LAST + 4 - R200_SE_VTX_AOS_FIRST) /
                          4);
         return true;
+    case R200_SE_VTX_ST_FIRST ... R200_SE_VTX_ST_END_OF_PKT:
+        if (!radeon_is_r200(s) || size != 4) {
+            return false;
+        }
+        return r200_st_write(s, addr, data);
     case R3D_SE_PORT_DATA0 ... R3D_SE_PORT_DATA_END:
         if (size != 4 || (addr & 3)) {
             return true;

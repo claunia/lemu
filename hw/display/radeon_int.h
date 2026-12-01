@@ -263,6 +263,15 @@ typedef struct RadeonTCLState {
     bool indx_pending;
     uint32_t indx_fmt;
     uint32_t indx_vf;
+    /*
+     * The R200's vertices made from the vertex state registers
+     * (SE_VTX_ST_*) since SE_VF_CNTL, drawn at SE_VTX_ST_END_OF_PKT
+     */
+    uint32_t *st_buf;
+    uint32_t st_dwords;         /* in st_buf */
+    uint32_t st_alloc;
+    uint32_t st_count;          /* vertices */
+    uint32_t st_size;           /* dwords a vertex */
 } RadeonTCLState;
 
 struct RadeonState {

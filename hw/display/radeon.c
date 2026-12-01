@@ -3234,6 +3234,7 @@ static void radeon_vga_exit(PCIDevice *dev)
     qemu_graphic_console_close(s->vga.con);
     radeon_cp_exit(s);
     g_free(s->mmregs);
+    g_free(s->tcl.st_buf);
 }
 
 static const Property radeon_vga_properties[] = {
