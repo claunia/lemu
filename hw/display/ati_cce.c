@@ -147,6 +147,277 @@ static unsigned int cce_packet_count(uint32_t header)
     return type == 2 ? 0 : type == 1 ? 2 : extract32(header, 16, 14) + 1;
 }
 
+/*
+ * Type 3 packets: the 2D ones that Apple's Rage 128 drivers and the X.Org
+ * r128 driver send, laid out as on the Radeon. The packet is gathered in
+ * pkt3[] and runs when its last dword arrives.
+ */
+#define CP3_NOP                 0x10
+#define CP3_CNTL_PAINT          0x91
+#define CP3_CNTL_BITBLT         0x92
+#define CP3_CNTL_PAINT_MULTI    0x9a
+#define CP3_CNTL_BITBLT_MULTI   0x9b
+#define CP3_CNTL_TRANS_BITBLT   0x9c
+
+#define GMC_BRUSH(g)            (((g) >> 4) & 0xf)
+#define GMC_DST_TYPE(g)         (((g) >> 8) & 0xf)
+#define GMC_SRC_DT(g)           (((g) >> 12) & 3)
+#define GMC_LD_BRUSH_YX         BIT(31)
+
+static bool cce_pkt3_known(uint32_t header)
+{
+    switch (extract32(header, 8, 8)) {
+    case CP3_NOP:
+    case CP3_CNTL_PAINT:
+    case CP3_CNTL_BITBLT:
+    case CP3_CNTL_PAINT_MULTI:
+    case CP3_CNTL_BITBLT_MULTI:
+    case CP3_CNTL_TRANS_BITBLT:
+        return cce_packet_count(header) <= ATI_CCE_PKT3_MAX;
+    default:
+        return false;
+    }
+}
+
+/* the dwords of the DP_GUI_MASTER_CNTL settings at the start of d */
+static uint32_t cce_settings_dwords(const uint32_t *d, uint32_t n)
+{
+    uint32_t gui, brush, dst;
+
+    if (!n) {
+        return 0;
+    }
+    gui = d[0];
+    dst = GMC_DST_TYPE(gui);
+    if (dst < DST_8BPP || dst > DST_32BPP) {
+        return 0;
+    }
+    switch (GMC_BRUSH(gui)) {
+    case 0:     /* 8x8 mono: background, foreground, bitmap */
+        brush = 4;
+        break;
+    case 1:     /* 8x8 mono, transparent background */
+        brush = 3;
+        break;
+    case 10:    /* 8x8 colour */
+        if (dst == DST_24BPP) {
+            return 0;
+        }
+        brush = 16 * (dst == DST_8BPP ? 1 : dst == DST_32BPP ? 4 : 2);
+        break;
+    case 13:    /* solid colour */
+    case 14:    /* solid line */
+        brush = 1;
+        break;
+    case 15:    /* none */
+        brush = 0;
+        break;
+    default:
+        return 0;
+    }
+    n = 1 + !!(gui & GMC_SRC_PITCH_OFFSET_CNTL) +
+        !!(gui & GMC_DST_PITCH_OFFSET_CNTL) + !!(gui & GMC_SRC_CLIPPING) +
+        2 * !!(gui & GMC_DST_CLIPPING) + brush + !!(gui & GMC_LD_BRUSH_YX);
+    return n;
+}
+
+static void cce_settings_apply(ATIVGAState *s, const uint32_t *d)
+{
+    uint32_t gui = d[0], i = 1, k, brush = 0;
+
+    ati_mmio_write(s, DP_GUI_MASTER_CNTL, gui, 4);
+    if (gui & GMC_SRC_PITCH_OFFSET_CNTL) {
+        ati_mmio_write(s, SRC_PITCH_OFFSET, d[i++], 4);
+    }
+    if (gui & GMC_DST_PITCH_OFFSET_CNTL) {
+        ati_mmio_write(s, DST_PITCH_OFFSET, d[i++], 4);
+    }
+    if (gui & GMC_SRC_CLIPPING) {
+        ati_mmio_write(s, SRC_SC_BOTTOM_RIGHT, d[i++], 4);
+    }
+    if (gui & GMC_DST_CLIPPING) {
+        ati_mmio_write(s, SC_TOP_LEFT, d[i++], 4);
+        ati_mmio_write(s, SC_BOTTOM_RIGHT, d[i++], 4);
+    }
+    switch (GMC_BRUSH(gui)) {
+    case 0:
+        ati_mmio_write(s, DP_BRUSH_BKGD_CLR, d[i], 4);
+        ati_mmio_write(s, DP_BRUSH_FRGD_CLR, d[i + 1], 4);
+        ati_mmio_write(s, BRUSH_DATA0, d[i + 2], 4);
+        ati_mmio_write(s, BRUSH_DATA0 + 4, d[i + 3], 4);
+        brush = 4;
+        break;
+    case 1:
+        ati_mmio_write(s, DP_BRUSH_FRGD_CLR, d[i], 4);
+        ati_mmio_write(s, BRUSH_DATA0, d[i + 1], 4);
+        ati_mmio_write(s, BRUSH_DATA0 + 4, d[i + 2], 4);
+        brush = 3;
+        break;
+    case 10:
+        brush = cce_settings_dwords(d, UINT32_MAX) - i -
+                !!(gui & GMC_LD_BRUSH_YX);
+        for (k = 0; k < brush; k++) {
+            ati_mmio_write(s, BRUSH_DATA0 + k * 4, d[i + k], 4);
+        }
+        break;
+    case 13:
+    case 14:
+        ati_mmio_write(s, DP_BRUSH_FRGD_CLR, d[i], 4);
+        brush = 1;
+        break;
+    }
+    i += brush;
+    if (gui & GMC_LD_BRUSH_YX) {
+        ati_mmio_write(s, BRUSH_Y_X, d[i], 4);
+    }
+}
+
+/* the colours of a monochrome source follow the settings */
+static uint32_t cce_mono_dwords(uint32_t gui)
+{
+    return GMC_SRC_DT(gui) < 2 ? 2 : 0;
+}
+
+static void cce_mono_apply(ATIVGAState *s, uint32_t gui, const uint32_t *d)
+{
+    if (cce_mono_dwords(gui)) {
+        ati_mmio_write(s, DP_SRC_FRGD_CLR, d[0], 4);
+        ati_mmio_write(s, DP_SRC_BKGD_CLR, d[1], 4);
+    }
+}
+
+/* the first pixel drawn of a rectangle whose top left corner is xy */
+static uint32_t cce_xy(ATIVGAState *s, uint32_t xy, uint32_t wh)
+{
+    int x = sextract32(xy, 16, 14);
+    int y = sextract32(xy, 0, 14);
+    unsigned int w = extract32(wh, 16, 14);
+    unsigned int h = extract32(wh, 0, 14);
+
+    if (!(s->regs.dp_cntl & DST_X_LEFT_TO_RIGHT) && w) {
+        x += w - 1;
+    }
+    if (!(s->regs.dp_cntl & DST_Y_TOP_TO_BOTTOM) && h) {
+        y += h - 1;
+    }
+    return ((uint32_t)x & 0x3fff) << 16 | ((uint32_t)y & 0x3fff);
+}
+
+/*
+ * CNTL_PAINT_MULTI gives each rectangle as X:Y and W:H; CNTL_PAINT gives
+ * its top left and bottom right (not drawn) corners as Y:X.
+ */
+static void cce_paint(ATIVGAState *s, uint8_t op, const uint32_t *d,
+                      uint32_t n)
+{
+    uint32_t st = cce_settings_dwords(d, n), i;
+
+    if (!st || st > n) {
+        return;
+    }
+    if (n == st) {
+        cce_settings_apply(s, d);
+        return;
+    }
+    i = st + cce_mono_dwords(d[0]);
+    if (n < i + 2 || (n - i) % 2) {
+        return;
+    }
+    cce_settings_apply(s, d);
+    cce_mono_apply(s, d[0], d + st);
+    for (; i < n; i += 2) {
+        uint32_t xy = d[i], wh = d[i + 1];
+
+        if (op == CP3_CNTL_PAINT) {
+            int y1 = sextract32(xy, 16, 16), x1 = sextract32(xy, 0, 16);
+            int y2 = sextract32(wh, 16, 16), x2 = sextract32(wh, 0, 16);
+
+            if (x2 <= x1 || y2 <= y1) {
+                continue;
+            }
+            xy = (uint32_t)(x1 & 0xffff) << 16 | (y1 & 0xffff);
+            wh = (uint32_t)(x2 - x1) << 16 | (y2 - y1);
+        }
+        ati_mmio_write(s, DST_X_Y, cce_xy(s, xy, wh), 4);
+        ati_mmio_write(s, DST_WIDTH_HEIGHT, wh, 4);
+    }
+}
+
+/*
+ * Each rectangle of a BITBLT packet: the top left corners of the source
+ * and the destination, then the size. The blit picks its directions, so
+ * that an overlapping source and destination copy as a whole.
+ */
+static void cce_bitblt(ATIVGAState *s, uint8_t op, const uint32_t *d,
+                       uint32_t n)
+{
+    uint32_t st = cce_settings_dwords(d, n), i, mono;
+    uint32_t extra = op == CP3_CNTL_TRANS_BITBLT ? 3 : 0;
+
+    if (!st || st > n) {
+        return;
+    }
+    mono = cce_mono_dwords(d[0]);
+    if (mono && n >= st + extra + 3 && !((n - st - extra) % 3)) {
+        mono = 0;
+    }
+    i = st + mono;
+    if (n < i + extra + 3 || (n - i - extra) % 3) {
+        return;
+    }
+    cce_settings_apply(s, d);
+    if (mono) {
+        cce_mono_apply(s, d[0], d + st);
+    }
+    if (extra) {
+        ati_mmio_write(s, CLR_CMP_CNTL, d[i++], 4);
+        ati_mmio_write(s, CLR_CMP_CLR_SRC, d[i++], 4);
+        ati_mmio_write(s, CLR_CMP_CLR_DST, d[i++], 4);
+    }
+    for (; i < n; i += 3) {
+        uint32_t dp_cntl = s->regs.dp_cntl;
+        int sx = sextract32(d[i], 16, 14), sy = sextract32(d[i], 0, 14);
+        int dx = sextract32(d[i + 1], 16, 14);
+        int dy = sextract32(d[i + 1], 0, 14);
+
+        s->regs.dp_cntl &= ~(DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM);
+        s->regs.dp_cntl |= (dx > sx ? 0 : DST_X_LEFT_TO_RIGHT) |
+                           (dy > sy ? 0 : DST_Y_TOP_TO_BOTTOM);
+        ati_mmio_write(s, SRC_X_Y, cce_xy(s, d[i], d[i + 2]), 4);
+        ati_mmio_write(s, DST_X_Y, cce_xy(s, d[i + 1], d[i + 2]), 4);
+        ati_mmio_write(s, DST_WIDTH_HEIGHT, d[i + 2], 4);
+        s->regs.dp_cntl = dp_cntl;
+    }
+}
+
+/* a dword of a type 3 packet; the packet runs after its last one */
+static void cce_pkt3_word(ATIVGAState *s, uint32_t header, uint32_t index,
+                          uint32_t value)
+{
+    ATICCEState *c = &s->cce;
+    uint32_t n = cce_packet_count(header);
+    uint8_t op = extract32(header, 8, 8);
+
+    if (index >= ATI_CCE_PKT3_MAX) {
+        return;
+    }
+    c->pkt3[index] = value;
+    if (index + 1 != n) {
+        return;
+    }
+    switch (op) {
+    case CP3_CNTL_PAINT:
+    case CP3_CNTL_PAINT_MULTI:
+        cce_paint(s, op, c->pkt3, n);
+        break;
+    case CP3_CNTL_BITBLT:
+    case CP3_CNTL_BITBLT_MULTI:
+    case CP3_CNTL_TRANS_BITBLT:
+        cce_bitblt(s, op, c->pkt3, n);
+        break;
+    }
+}
+
 static bool cce_process_word(ATIVGAState *s, ATICCEStream *stream)
 {
     ATICCEState *c = &s->cce;
@@ -168,13 +439,13 @@ static bool cce_process_word(ATIVGAState *s, ATICCEStream *stream)
         if (next.packet_count > next.remaining) {
             return false;
         }
-        if (type == 3 && extract32(value, 8, 8) != 0x10) {
+        if (type == 3 && !cce_pkt3_known(value)) {
             qemu_log_mask(LOG_UNIMP, "ati: unsupported CCE packet 0x%08x\n",
                           value);
             return false;
         }
         *stream = next;
-        if (!next.packet_count && c->stream_count == 1) {
+        if (!next.packet_count && c->stream_count == 1 && !c->pio_run) {
             c->rptr = next.pos;
         }
         return true;
@@ -184,7 +455,8 @@ static bool cce_process_word(ATIVGAState *s, ATICCEStream *stream)
     type = stream->header >> 30;
     if (type == 3) {
         *stream = next;
-        return true;
+        cce_pkt3_word(s, stream->header, stream->packet_index - 1, value);
+        return generation == s->cce_generation;
     }
     if (type == 1) {
         reg = extract32(stream->header, stream->packet_index * 11, 11) * 4;
@@ -319,6 +591,123 @@ static void cce_process_ring(ATIVGAState *s)
     c->blit_budget = 0;
 }
 
+/*
+ * The PIO modes (1, 3, 5, 7 and 15) take the packets of the primary
+ * stream through PM4_FIFO_DATA_EVEN and _ODD; the indirect buffers that
+ * they start (PM4_IW_INDOFF and PM4_IW_INDSIZE) are read from the GART
+ * as in the bus master modes. Apple's Rage 128 drivers use mode 7.
+ */
+static bool cce_pio_mode(const ATICCEState *c)
+{
+    unsigned int mode = c->buffer_cntl >> 28;
+
+    return mode == 15 || (mode <= 7 && (mode & 1));
+}
+
+/* run the indirect buffer a PIO packet started, and any that it starts */
+static void cce_run_indirect(ATIVGAState *s)
+{
+    ATICCEState *c = &s->cce;
+    uint64_t generation = s->cce_generation;
+
+    c->processing = true;
+    c->pio_run = true;
+    while (c->stream_count && generation == s->cce_generation) {
+        ATICCEStream *stream = &c->streams[c->stream_count - 1];
+
+        if (stream->packet_count &&
+            stream->packet_index == stream->packet_count) {
+            stream->packet_count = 0;
+            stream->packet_index = 0;
+        }
+        if (!stream->remaining) {
+            if (stream->packet_count) {
+                break;
+            }
+            c->stream_count--;
+            continue;
+        }
+        c->command_budget = CCE_MAX_WORDS;
+        c->blit_budget = CCE_MAX_BLIT_WORK;
+        c->budget_exhausted = false;
+        if (!cce_process_word(s, stream)) {
+            break;
+        }
+    }
+    if (generation == s->cce_generation && c->stream_count) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "ati: CCE indirect buffer stopped early\n");
+        memset(c->streams, 0, sizeof(c->streams));
+        c->stream_count = 0;
+    }
+    c->halted = false;
+    c->processing = false;
+    c->pio_run = false;
+    c->command_budget = 0;
+    c->blit_budget = 0;
+}
+
+static void cce_pio_word(ATIVGAState *s, uint32_t value)
+{
+    ATICCEState *c = &s->cce;
+    unsigned int type, index, mode;
+    hwaddr reg;
+
+    if (!c->pio_count) {
+        type = value >> 30;
+        if (type == 2) {
+            return;
+        }
+        c->pio_header = value;
+        c->pio_count = cce_packet_count(value);
+        c->pio_index = 0;
+        if (type == 3 && !cce_pkt3_known(value)) {
+            qemu_log_mask(LOG_UNIMP, "ati: unsupported CCE packet 0x%08x\n",
+                          value);
+        }
+        return;
+    }
+    type = c->pio_header >> 30;
+    index = c->pio_index++;
+    if (c->pio_index == c->pio_count) {
+        c->pio_count = 0;
+    }
+    if (type == 3) {
+        if (cce_pkt3_known(c->pio_header)) {
+            cce_pkt3_word(s, c->pio_header, index, value);
+        }
+        return;
+    }
+    if (type == 1) {
+        reg = extract32(c->pio_header, index * 11, 11) * 4;
+    } else {
+        reg = (c->pio_header & 0x7ffU) * 4;
+        if (!(c->pio_header & BIT(15))) {
+            reg += index * 4;
+        }
+    }
+    if (reg >= ATI_RAGE128_MMIO_SIZE ||
+        (reg >= PM4_FIFO_DATA_EVEN && reg <= PM4_FIFO_DATA_ODD + 3)) {
+        return;
+    }
+    if (reg == PM4_IW_INDSIZE) {
+        mode = c->buffer_cntl >> 28;
+        if (mode < 3 || mode > 8 || value > CCE_MAX_WORDS || c->processing) {
+            return;
+        }
+        c->ind_size = value;
+        c->streams[0] = (ATICCEStream) {
+            .base = CCE_GART_BASE + (uint64_t)c->ind_offset,
+            .remaining = value,
+            .mask = UINT32_MAX,
+        };
+        c->stream_count = 1;
+        cce_run_indirect(s);
+        return;
+    }
+    ati_mmio_write(s, reg, value, 4);
+}
+
 static void cce_resume(void *opaque)
 {
     ATIVGAState *s = opaque;
@@ -335,6 +724,7 @@ static void cce_discard_streams(ATIVGAState *s)
     timer_del(&s->cce_timer);
     memset(s->cce.streams, 0, sizeof(s->cce.streams));
     s->cce.stream_count = 0;
+    s->cce.pio_count = 0;
     s->cce.halted = false;
     s->cce_generation++;
 }
@@ -370,6 +760,12 @@ bool ati_cce_write(ATIVGAState *s, hwaddr addr, uint64_t data,
 
     if ((addr & 3) + size > 4) {
         return false;
+    }
+    if (base == PM4_FIFO_DATA_EVEN || base == PM4_FIFO_DATA_ODD) {
+        if (size == 4 && cce_pio_mode(c)) {
+            cce_pio_word(s, data);
+        }
+        return true;
     }
     reg = cce_register(c, base);
     if (!reg) {
@@ -421,6 +817,11 @@ int ati_cce_post_load(ATIVGAState *s)
     c->processing = false;
     c->command_budget = c->blit_budget = 0;
     c->budget_exhausted = false;
+    c->pio_run = false;
+    if (c->pio_count && (c->pio_index >= c->pio_count ||
+                         c->pio_count != cce_packet_count(c->pio_header))) {
+        return -EINVAL;
+    }
     if (c->stream_count > ARRAY_SIZE(c->streams) ||
         (c->stream_count && order >= 20)) {
         return -EINVAL;
@@ -435,7 +836,7 @@ int ati_cce_post_load(ATIVGAState *s)
             (stream->packet_count &&
              (stream->packet_count != cce_packet_count(stream->header) ||
               ((stream->header >> 30) == 3 &&
-               extract32(stream->header, 8, 8) != 0x10))) ||
+               !cce_pkt3_known(stream->header)))) ||
             (i && (stream->pos > CCE_MAX_WORDS ||
                    stream->remaining > CCE_MAX_WORDS - stream->pos)) ||
             (!i && (stream->base != c->buffer_offset || c->rptr > mask))) {
@@ -463,7 +864,7 @@ static const VMStateDescription vmstate_ati_cce_stream = {
 
 const VMStateDescription vmstate_ati_cce = {
     .name = "ati-vga/cce",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(pci_gart_page, ATICCEState),
@@ -482,6 +883,10 @@ const VMStateDescription vmstate_ati_cce = {
                              vmstate_ati_cce_stream, ATICCEStream),
         VMSTATE_UINT32(stream_count, ATICCEState),
         VMSTATE_BOOL(halted, ATICCEState),
+        VMSTATE_UINT32_V(pio_header, ATICCEState, 2),
+        VMSTATE_UINT32_V(pio_count, ATICCEState, 2),
+        VMSTATE_UINT32_V(pio_index, ATICCEState, 2),
+        VMSTATE_UINT32_ARRAY_V(pkt3, ATICCEState, ATI_CCE_PKT3_MAX, 2),
         VMSTATE_END_OF_LIST()
     },
 };

@@ -39,6 +39,8 @@
 #define ATI_HOST_DATA_BANK_DWORDS 4
 #define ATI_2D_MAX_PIXELS (16U * 1024U * 1024U)
 #define ATI_CCE_MAX_DEPTH 4
+/* the longest type 3 packet the CCE gathers, in dwords */
+#define ATI_CCE_PKT3_MAX 1024
 /* Two 64x64 mono cursor planes */
 #define ATI_CURSOR_MAX_BYTES (64 * 64 / 4)
 
@@ -148,11 +150,17 @@ typedef struct ATICCEState {
     ATICCEStream streams[ATI_CCE_MAX_DEPTH + 1];
     uint32_t stream_count;
     bool halted;
+    /* the packet that PM4_FIFO_DATA_EVEN and _ODD take in a PIO mode */
+    uint32_t pio_header;
+    uint32_t pio_count;
+    uint32_t pio_index;
+    uint32_t pkt3[ATI_CCE_PKT3_MAX];    /* the type 3 packet so far */
     /* Per-operation work limits, never migrated. */
     uint64_t command_budget;
     uint64_t blit_budget;
     bool processing;
     bool budget_exhausted;
+    bool pio_run;               /* streams[0] is an indirect of PIO */
 } ATICCEState;
 
 typedef struct ATIHostDataState {
