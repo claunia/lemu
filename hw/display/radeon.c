@@ -3192,6 +3192,17 @@ static void radeon_vga_reset(DeviceState *dev)
      */
     memset(s->mmregs, 0, memory_region_size(&s->mm));
     memset(s->regs.bios_scratch, 0, sizeof(s->regs.bios_scratch));
+    /*
+     * ATI's video BIOS leaves its segment in BIOS_1_SCRATCH when it starts,
+     * and ATI2VXAG.VXD of Windows 98 reads the ROM's tables there. QEMU's
+     * VGA BIOS does not, so the reset does it for that one: without it the
+     * driver reads its PLL table from low memory, and once that holds a 0
+     * where the reference divider should be, it divides by 0 and Windows
+     * stops with a protection error.
+     */
+    if (s->default_rom && s->dev.has_rom) {
+        s->regs.bios_scratch[1] = 0xc000;
+    }
     s->regs.rbbm_guicntl = 0;
     s->regs.config_cntl = 0;
     s->regs.surface_cntl = 0;
