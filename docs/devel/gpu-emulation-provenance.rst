@@ -47,8 +47,9 @@ approximations are emulator policies and do not establish exact hardware
 behavior.
 
 Two devices use them.  ``ati-vga`` (``hw/display/ati.c``, ``ati_2d.c`` and
-``ati_cce.c``) is the Rage 128 Pro only.  The Radeon R100 generation (RV100,
-RV200 and ES1000) is the ``radeon`` device in ``hw/display/radeon*.c``, which
+``ati_cce.c``) is the Rage 128 Pro only.  The Radeon R100 and R200
+generations (RV100, RV200, ES1000, R200, RV250 and RV280 among them) are the
+``radeon`` device in ``hw/display/radeon*.c`` (see :ref:`radeon`), which
 no longer shares code with ``ati-vga``: the R100 references below (the
 ``[r100-*]`` and ``[amd-r5xx-packets]`` sources, X.Org xf86-video-ati, Mesa,
 ``radeon_combios.c`` and ``radeon_legacy_encoders.c``) now apply to

@@ -244,11 +244,21 @@ Graphics coverage
 -----------------
 
 Two devices emulate the ATI cards.  ``ati-vga`` is the Rage 128 Pro
-(``-vga ati``; the i2000 and the ia64 virtual platform).  ``radeon`` is the
-R100 generation: the RV100 of the zx2000 and zx6000, the Radeon 7500
-(RV200) and the ES1000 of the rx2660 (``-vga radeon``, ``-device radeon``,
-with ``model=rv100``, ``rv200`` or ``es1000``).  ``ati-vga`` no longer takes
-the Radeon models; asking it for one fails and names the ``radeon`` device.
+(``-vga ati``; the i2000 and the ia64 virtual platform).  ``radeon`` is
+every chip of the R100 and R200 generations (see :ref:`radeon`).  The
+zx2000 and zx6000 make it an RV100 and the rx2660 an ES1000 (``-vga
+radeon``, the default; the machines set the model themselves).  ``ati-vga``
+no longer takes the Radeon models; asking it for one fails and names the
+``radeon`` device.
+
+HP-UX 11i v3 runs CDE on the rx2660's ES1000 with the right colours, 2D
+acceleration and the hardware cursor.  Let QEMU draw the cursor into the
+screen, so that the pointer does not jump::
+
+    qemu-system-ia64 -M hp-rx2660,nvram=nvram.bin -m 4G \
+        -vga radeon -global radeon.guest_hwcursor=true \
+        -use-usb-mouse-instead-of-tablet -serial mon:stdio \
+        -drive file=hpux1131.qcow2,format=qcow2
 
 Both support high-color/true-color scanout and VBE modes.
 The HP bridge supplies matching ATI COMBIOS metadata in the legacy ROM shadow
@@ -297,7 +307,7 @@ retain size and address bounds.
 
 Graphics emulation remains partial.  ATI overlay output, packed 24-bit tiled
 surfaces, 8-/16-bit Radeon destination microtiles, exact subpixel trapezoid
-coverage, and parts of the 3D pipeline remain unsupported.  NV15 3D object
+coverage and the Rage 128's 3D engine remain unsupported.  NV15 3D object
 classes are not implemented.
 
 Technical references for these models are recorded in

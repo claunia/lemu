@@ -48,6 +48,42 @@ slot::
     qemu-system-i386 -M pc-i440bx -vga none \
         -device radeon,model=r200,agp=on,bus=agp.0 ...
 
+Give ``agp=on``: the default, ``agp=auto``, does not see the 440BX's GART
+behind the AGP bridge, and leaves the card a PCI one. ``-vga radeon`` puts
+a Radeon VE (``rv100``) in the slot with ``agp=on`` by itself. See
+:ref:`radeon` for the models and the other properties.
+
+Guests
+~~~~~~
+
+``machines/pc-i440bx`` in the LEMU source has a ``run.sh`` and a
+``README.txt`` for each of these guests; ``MODEL=`` picks the radeon
+model.
+
+* Windows 98 SE with ATI's driver from ATI CD 107, on a Radeon VE::
+
+      qemu-system-i386 -M pc-i440bx -m 128M -vga none \
+          -device radeon,model=rv100,agp=on,vgamem_mb=32,bus=agp.0 \
+          -device sb16 -hda win98.qcow2
+
+  Windows 98's own 440BX GART driver runs the aperture. The same disk runs
+  on the i440FX PC with the card on the PCI bus,
+  ``-M pc -vga none -device radeon,model=rv100,vgamem_mb=32``. Quake II
+  (OpenGL), Half-Life, Unreal Tournament (Direct3D), MDK2 (OpenGL) and
+  Deus Ex (Direct3D) run without corruption on both, at about 1 to 4
+  frames a second under TCG. Half-Life crashes when it quits and when it
+  plays CD audio: ATI's driver trips over SeaBIOS filling the interrupt
+  vectors that nothing uses. An ISO without audio tracks works.
+
+* Debian 3.0 (XFree86 4.1) on a Radeon 8500 (``model=r200``). The open
+  radeon driver gives 2D and DRI. ATI's fglrx 3.2.8 gives 2D and 3D on an
+  R200 (glxgears, fgl_glxgears, Quake III Arena). fglrx needs AGP: on a
+  PCI-only machine it says "PCI cards not yet supported". XFree86 4.1's
+  ``glxgears`` needs a window manager, such as ``twm``, running.
+
+* Debian 5.0 on a Radeon 9250 (``model=rv280``): Mesa's r200 DRI driver
+  with TCL, over AGP 2x. glxgears and Rune run.
+
 Firmware
 ~~~~~~~~
 
