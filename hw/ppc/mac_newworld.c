@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2004-2007 Fabrice Bellard
  * Copyright (c) 2007 Jocelyn Mayer
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -49,6 +50,8 @@
 #include "qemu/osdep.h"
 #include "qemu/datadir.h"
 #include "qemu/units.h"
+#include "qemu/config-file.h"
+#include "qemu/option.h"
 #include "qapi/error.h"
 #include "exec/target_page.h"
 #include "hw/ppc/ppc.h"
@@ -85,6 +88,29 @@
 #define NDRV_VGA_FILENAME "qemu_vga.ndrv"
 
 #define PROM_FILENAME "openbios-ppc"
+
+/* the interrupts of the AGP bus, after those of the PCI buses */
+#define MAC99_AGP_IRQ 0x30
+
+/*
+ * A Radeon given with -device, agp=on and no bus goes on the AGP bus, as
+ * in the AGP slot of a Power Mac G4; only openbios-ppc-radeon puts that
+ * bus in the device tree. Without agp=on it stays on the PCI bus: Mac OS
+ * X turns Quartz Extreme on with an AGP card, and its window server does
+ * not yet draw right through the radeon's 3D engine.
+ */
+static int mac99_agp_card(void *opaque, QemuOpts *opts, Error **errp)
+{
+    const char *driver = qemu_opt_get(opts, "driver");
+    const char *agp = qemu_opt_get(opts, "agp");
+
+    if (driver && !strcmp(driver, "radeon") && !qemu_opt_get(opts, "bus") &&
+        agp && (!strcmp(agp, "on") || !strcmp(agp, "true"))) {
+        qemu_opt_set(opts, "bus", opaque, &error_abort);
+    }
+    return 0;
+}
+
 #define PROM_BASE 0xfff00000
 #define PROM_SIZE (1 * MiB)
 
@@ -154,6 +180,7 @@ static void ppc_core99_init(MachineState *machine)
     SysBusDevice *s;
     DeviceState *dev, *pic_dev, *uninorth_pci_dev;
     DeviceState *uninorth_internal_dev = NULL, *uninorth_agp_dev = NULL;
+    BusState *agp_bus;
     hwaddr nvram_addr = 0xFFF04000;
     uint64_t tbfreq = kvm_enabled() ? kvmppc_get_tbfreq() : TBFREQ;
 
@@ -315,6 +342,14 @@ static void ppc_core99_init(MachineState *machine)
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map(s, 0, 0xf0800000);
         sysbus_mmio_map(s, 1, 0xf0c00000);
+        /* the memory and I/O windows of the AGP bus */
+        memory_region_add_subregion(get_system_memory(), UNI_N_AGP_MEM_BASE,
+                                    sysbus_mmio_get_region(s, 2));
+        memory_region_add_subregion(get_system_memory(), UNI_N_AGP_IO_BASE,
+                                    sysbus_mmio_get_region(s, 3));
+        agp_bus = BUS(PCI_HOST_BRIDGE(uninorth_agp_dev)->bus);
+        qemu_opts_foreach(qemu_find_opts("device"), mac99_agp_card,
+                          (void *)agp_bus->name, NULL);
 
         /* Uninorth internal bus */
         uninorth_internal_dev = qdev_new(
@@ -368,10 +403,14 @@ static void ppc_core99_init(MachineState *machine)
 
     /* TODO: additional PCI buses only wired up for 32-bit machines */
     if (PPC_INPUT(env) != PPC_FLAGS_INPUT_970) {
-        /* Uninorth AGP bus */
+        /*
+         * Uninorth AGP bus: its own lines, so that the card does not share
+         * the PCI slots' (two buses driving one line would lose levels)
+         */
         for (i = 0; i < 4; i++) {
             qdev_connect_gpio_out(uninorth_agp_dev, i,
-                                  qdev_get_gpio_in(pic_dev, 0x1b + i));
+                                  qdev_get_gpio_in(pic_dev,
+                                                   MAC99_AGP_IRQ + i));
         }
 
         /* Uninorth internal bus */
