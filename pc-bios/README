@@ -124,3 +124,9 @@ Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (LEMU entries)
   ati-mac-rv250d.rom    1002:4966  Radeon 9000 Pro (retail, 1.36)  radeon,model=rv250d
   ati-mac-rv280.rom     1002:5960  Radeon 9200 (retail, 2.01)      radeon,model=rv280
   ati-mac-rv280b.rom    1002:5961  Radeon 9200 (Apple OEM, 1.01)   radeon,model=rv280b
+
+- openbios-ppc-mac99 is the firmware of mac99 with a G4 CPU: OpenBIOS from
+  roms/openbios with the patches in machines/mac99/firmware, which put the
+  AGP bus in the device tree and run the FCode of the ATI ROMs above (or
+  make Apple's ATY nodes for a card without one). Build it with
+  machines/mac99/firmware/build.sh.
