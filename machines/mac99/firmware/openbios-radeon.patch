@@ -1,6 +1,6 @@
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/arch/ppc/qemu/init.c ob/arch/ppc/qemu/init.c
 --- ob.orig/arch/ppc/qemu/init.c	2026-07-04 20:02:42.000000000 +0100
-+++ ob/arch/ppc/qemu/init.c	2026-11-30 18:06:39.667454443 +0000
++++ ob/arch/ppc/qemu/init.c	2026-12-01 09:55:44.269332539 +0000
 @@ -12,6 +12,7 @@
   *   based on mol/init.c:
   *
@@ -26,7 +26,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/arch/ppc/qemu/init.
          .irqs = { 0x1b, 0x1c, 0x1d, 0x1e }
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/drivers/pci.c
 --- ob.orig/drivers/pci.c	2026-07-04 20:02:42.000000000 +0100
-+++ ob/drivers/pci.c	2026-11-30 18:06:39.666981127 +0000
++++ ob/drivers/pci.c	2026-12-01 10:51:14.337875033 +0000
 @@ -8,6 +8,7 @@
   *   (C) 2005 Ed Schouten <ed@fxq.nl>
   *
@@ -177,7 +177,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  	{ "dma-alloc",		ob_pci_dma_alloc	},
  	{ "dma-free",		ob_pci_dma_free		},
  	{ "dma-map-in",		ob_pci_dma_map_in	},
-@@ -1053,6 +1176,263 @@
+@@ -1053,6 +1176,506 @@
  	return 0;
  }
  
@@ -392,21 +392,219 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +}
 +#endif
 +
-+/*
-+ * ATI Radeon: run the FCode of the card's ROM, as the Open Firmware of a
-+ * Power Macintosh does. Apple's FCode for its ATI cards makes the
-+ * ATY,xxxParent node, its ATY,xxx_A and _B display heads with the ATY,*
-+ * properties that ATI's drivers read, and the console. Without FCode in
-+ * the ROM, radeon_no_fcode() makes the same nodes.
-+ */
-+int radeon_config_cb(const pci_config_t *config)
-+{
 +#ifdef CONFIG_PPC
++/*
++ * ATI Rage 128 registers (little endian, in the BAR 2 aperture) that the
++ * firmware sets for its console
++ */
++#define R128_CRTC_GEN_CNTL      0x050
++#define R128_CRTC_EXT_CNTL      0x054
++#define R128_DAC_CNTL           0x058
++#define R128_GPIO_MONID         0x068
++#define R128_PALETTE_INDEX      0x0b0
++#define R128_PALETTE_DATA       0x0b4
++#define R128_CONFIG_CNTL        0x0e0
++#define R128_CONFIG_MEMSIZE     0x0f8
++#define R128_CRTC_H_TOTAL_DISP  0x200
++#define R128_CRTC_H_SYNC        0x204
++#define R128_CRTC_V_TOTAL_DISP  0x208
++#define R128_CRTC_V_SYNC        0x20c
++#define R128_CRTC_OFFSET        0x224
++#define R128_CRTC_OFFSET_CNTL   0x228
++#define R128_CRTC_PITCH         0x22c
++
++static void r128_out(unsigned long mmio, uint32_t reg, uint32_t val)
++{
++    out_le32((volatile uint32_t *)(mmio + reg), val);
++}
++
++static uint32_t r128_in(unsigned long mmio, uint32_t reg)
++{
++    return in_le32((volatile uint32_t *)(mmio + reg));
++}
++
++/*
++ * DDC through GPIO_MONID: bit 17 drives data and bit 18 the clock low
++ * while bit 25 is set; bit 9 reads the data line.
++ */
++static void r128_ddc_set(unsigned long mmio, int scl, int sda)
++{
++    r128_out(mmio, R128_GPIO_MONID, (1u << 25) | (scl ? 0 : 1u << 18) |
++                                    (sda ? 0 : 1u << 17));
++}
++
++static int r128_ddc_sda(unsigned long mmio)
++{
++    return !!(r128_in(mmio, R128_GPIO_MONID) & (1u << 9));
++}
++
++static int r128_ddc_byte(unsigned long mmio, int out, int ack)
++{
++    int i, in = 0;
++
++    for (i = 7; i >= 0; i--) {
++        int bit = out < 0 ? 1 : (out >> i) & 1;
++
++        r128_ddc_set(mmio, 0, bit);
++        r128_ddc_set(mmio, 1, bit);
++        in = in << 1 | r128_ddc_sda(mmio);
++        r128_ddc_set(mmio, 0, bit);
++    }
++    r128_ddc_set(mmio, 0, out < 0 ? !ack : 1);
++    r128_ddc_set(mmio, 1, out < 0 ? !ack : 1);
++    if (out >= 0) {
++        ack = !r128_ddc_sda(mmio);
++    }
++    r128_ddc_set(mmio, 0, out < 0 ? !ack : 1);
++    return out < 0 ? in : ack;
++}
++
++/* the 128 bytes of EDID of the monitor at 0x50, or 0 */
++static int r128_read_edid(unsigned long mmio, uint8_t *edid)
++{
++    int i, ok;
++
++    r128_ddc_set(mmio, 1, 1);
++    r128_ddc_set(mmio, 1, 0);                   /* start */
++    ok = r128_ddc_byte(mmio, 0xa0, 0) && r128_ddc_byte(mmio, 0, 0);
++    r128_ddc_set(mmio, 0, 1);
++    r128_ddc_set(mmio, 1, 1);
++    r128_ddc_set(mmio, 1, 0);                   /* repeated start */
++    ok = ok && r128_ddc_byte(mmio, 0xa1, 0);
++    for (i = 0; ok && i < 128; i++) {
++        edid[i] = r128_ddc_byte(mmio, -1, i < 127);
++    }
++    r128_ddc_set(mmio, 0, 0);
++    r128_ddc_set(mmio, 1, 0);
++    r128_ddc_set(mmio, 1, 1);                   /* stop */
++    r128_out(mmio, R128_GPIO_MONID, 0);
++    return ok && edid[0] == 0 && edid[1] == 0xff && edid[7] == 0;
++}
++
++/*
++ * The mode of the console through the card's own CRTC, as Apple's FCode
++ * sets it: the VGA core's I/O ports are on the card's bus, which is not
++ * always the one of the firmware's ISA I/O (the AGP bus of mac99). The
++ * aperture swaps bytes, so that the frame buffer is big endian.
++ */
++static void r128_set_mode(unsigned long mmio, uint32_t w, uint32_t h,
++                          uint32_t d, uint32_t rb)
++{
++    uint32_t pix, swap, ht, hs, vt, vs;
++
++    switch (d) {
++    case 15:
++        pix = 3, swap = 1;
++        break;
++    case 16:
++        pix = 4, swap = 1;
++        break;
++    case 24:
++        pix = 5, swap = 0;
++        break;
++    case 32:
++        pix = 6, swap = 2;
++        break;
++    default:
++        pix = 2, swap = 0;
++        break;
++    }
++    /* VESA-like timings: the blanking a quarter of the width */
++    ht = w / 8 + w / 32;
++    hs = w / 8 + 2;
++    vt = h + h / 24;
++    vs = h + 3;
++
++    r128_out(mmio, R128_CRTC_GEN_CNTL, 0);
++    r128_out(mmio, R128_CONFIG_CNTL,
++             (r128_in(mmio, R128_CONFIG_CNTL) & ~0xf) | swap | swap << 2);
++    r128_out(mmio, R128_CRTC_H_TOTAL_DISP, (w / 8 - 1) << 16 | (ht - 1));
++    r128_out(mmio, R128_CRTC_H_SYNC, 12 << 16 | (hs * 8));
++    r128_out(mmio, R128_CRTC_V_TOTAL_DISP, (h - 1) << 16 | (vt - 1));
++    r128_out(mmio, R128_CRTC_V_SYNC, 3 << 16 | vs);
++    r128_out(mmio, R128_CRTC_OFFSET_CNTL, 0);
++    r128_out(mmio, R128_CRTC_OFFSET, 0);
++    r128_out(mmio, R128_CRTC_PITCH, rb / ((d + 7) / 8) / 8);
++    r128_out(mmio, R128_DAC_CNTL, r128_in(mmio, R128_DAC_CNTL) | 1u << 8);
++    /* the CRT on, the VGA core's linear decoding */
++    r128_out(mmio, R128_CRTC_EXT_CNTL, 1u << 15 | 1u << 0);
++    /* extended display mode, the CRTC on */
++    r128_out(mmio, R128_CRTC_GEN_CNTL, 1u << 25 | 1u << 24 | pix << 8);
++}
++
++/*
++ * A Rage 128 Pro whose ROM has no FCode (QEMU's PC BIOS, or no ROM at
++ * all): the node and properties that the FCode of the Rage 128 Pro of
++ * a Power Mac G4 (AGP Graphics) makes, so that Apple's Rage 128 drivers
++ * of Mac OS X find the card as on a Mac, and a console in the mode QEMU
++ * asks for (-g).
++ */
++static void rage128_no_fcode(const pci_config_t *config, unsigned long mmio)
++{
++    phandle_t ph = get_cur_dev();
++    unsigned long fb;
++    uint32_t memsize, w, h, d, rb;
++    char buf[256];
++    uint8_t edid[128];
++    int has_edid;
++
++    memsize = r128_in(mmio, R128_CONFIG_MEMSIZE);
++    fb = ob_pci_map(config->assigned[0], memsize);
++    has_edid = r128_read_edid(mmio, edid);
++
++    setup_video();
++    w = radeon_value("openbios-video-width");
++    h = radeon_value("openbios-video-height");
++    d = radeon_value("depth-bits");
++    rb = radeon_value("line-bytes");
++    r128_set_mode(mmio, w, h, d, rb);
++
++    push_str("ATY,Rage128Ps");
++    fword("device-name");
++    radeon_set_str(ph, "compatible", "ATY,Rage128Ps");
++    radeon_set_str(ph, "model", "ATY,Rage128Pro");
++    radeon_set_str(ph, "device_type", "display");
++    radeon_set_str(ph, "character-set", "ISO8859-1");
++    radeon_set_str(ph, "display-type", "CRT");
++    radeon_set_str(ph, "ATY,Rom#", "LEMU");
++    radeon_set_str(ph, "ATY,Card#", "LEMU");
++    radeon_set_str(ph, "ATY,Fcode", "LEMU");
++    set_int_property(ph, "ATY,Flags", 0);
++    set_int_property(ph, "VRAM,memsize", memsize);
++    if (has_edid) {
++        set_property(ph, "EDID", (char *)edid, sizeof(edid));
++    }
++    set_int_property(ph, "width", w);
++    set_int_property(ph, "height", h);
++    set_int_property(ph, "depth", d);
++    set_int_property(ph, "linebytes", rb);
++    set_int_property(ph, "address", fb);
++
++    /* the palette through PALETTE_INDEX and PALETTE_DATA, 8 bits a gun */
++    snprintf(buf, sizeof(buf),
++             "external : color! ( r g b index -- ) %lx rl! "
++             "rot 10 << rot 8 << or or %lx rl! ;",
++             mmio + R128_PALETTE_INDEX, mmio + R128_PALETTE_DATA);
++    feval(buf);
++    snprintf(buf, sizeof(buf),
++             ": rage128-install ( -- ) %lx to frame-buffer-adr "
++             "default-font set-font "
++             "openbios-video-width openbios-video-height "
++             "over char-width / over char-height / fb8-install ; "
++             "['] rage128-install is-install", fb);
++    feval(buf);
++}
++
++/*
++ * The FCode image of the card's PCI ROM, run as the Open Firmware of a
++ * Power Macintosh does: 1 when the ROM had one
++ */
++static int pci_run_rom_fcode(const pci_config_t *config)
++{
 +    unsigned long rom, fcode;
 +    uint32_t bar;
 +    pci_addr dev = PCI_ADDR(PCI_BUS(config->dev), PCI_DEV(config->dev),
 +                            PCI_FN(config->dev));
-+    const pci_dev_t *pci_dev;
 +
 +    pci_config_write16(dev, PCI_COMMAND,
 +                       pci_config_read16(dev, PCI_COMMAND) |
@@ -423,9 +621,54 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +            PUSH(fcode);
 +            PUSH(1);
 +            fword("byte-load");
-+            return 0;
++            return 1;
 +        }
 +        pci_config_write32(dev, PCI_ROM_ADDRESS, bar);
++    }
++    return 0;
++}
++#endif
++
++/*
++ * ATI Rage 128 Pro: the FCode of the card's ROM (that of an Apple card,
++ * given with romfile=), or the node Apple's FCode makes and a console.
++ */
++int rage128_config_cb(const pci_config_t *config)
++{
++#ifdef CONFIG_PPC
++    unsigned long mmio;
++
++    /*
++     * The DAC takes 8 bits a gun, as Apple's FCode writes the palette:
++     * the Mac's own firmware sets it so before it runs the card's FCode
++     */
++    mmio = ob_pci_map(config->assigned[2], config->sizes[2]);
++    r128_out(mmio, R128_DAC_CNTL, r128_in(mmio, R128_DAC_CNTL) | 1u << 8);
++    if (!pci_run_rom_fcode(config)) {
++        rage128_no_fcode(config, mmio);
++    }
++    return 0;
++#else
++    return vga_config_cb(config);
++#endif
++}
++
++/*
++ * ATI Radeon: run the FCode of the card's ROM, as the Open Firmware of a
++ * Power Macintosh does. Apple's FCode for its ATI cards makes the
++ * ATY,xxxParent node, its ATY,xxx_A and _B display heads with the ATY,*
++ * properties that ATI's drivers read, and the console. Without FCode in
++ * the ROM, radeon_no_fcode() makes the same nodes.
++ */
++int radeon_config_cb(const pci_config_t *config)
++{
++#ifdef CONFIG_PPC
++    pci_addr dev = PCI_ADDR(PCI_BUS(config->dev), PCI_DEV(config->dev),
++                            PCI_FN(config->dev));
++    const pci_dev_t *pci_dev;
++
++    if (pci_run_rom_fcode(config)) {
++        return 0;
 +    }
 +    pci_dev = pci_find_device(PCI_BASE_CLASS_DISPLAY, PCI_SUBCLASS_DISPLAY_VGA,
 +                              0, PCI_VENDOR_ID_ATI,
@@ -443,7 +686,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  #ifdef CONFIG_DRIVER_EBUS
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_database.c ob/drivers/pci_database.c
 --- ob.orig/drivers/pci_database.c	2026-07-04 20:02:42.000000000 +0100
-+++ ob/drivers/pci_database.c	2026-11-30 18:06:39.667638968 +0000
++++ ob/drivers/pci_database.c	2026-12-01 09:57:53.730479282 +0000
 @@ -1,3 +1,7 @@
 +/*
 + * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
@@ -452,7 +695,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
  #include "config.h"
  #include "libopenbios/bindings.h"
  #include "drivers/pci.h"
-@@ -238,6 +242,24 @@
+@@ -238,16 +242,76 @@
      },
  };
  
@@ -477,9 +720,10 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
  static const pci_dev_t vga_devices[] = {
      {
          PCI_VENDOR_ID_ATI, PCI_DEVICE_ID_ATI_RAGE128_PF,
-@@ -245,9 +267,51 @@
+         NULL, "ATY",      "ATY Rage128", "VGA\0",
          0, 0, 0,
-         NULL, NULL,
+-        NULL, NULL,
++        rage128_config_cb, NULL,
      },
 +    RADEON_DEV(0x5144, 0),
 +    RADEON_DEV(0x5145, 0),
@@ -532,7 +776,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
      },
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_database.h ob/drivers/pci_database.h
 --- ob.orig/drivers/pci_database.h	2026-07-04 20:02:42.000000000 +0100
-+++ ob/drivers/pci_database.h	2026-11-30 18:06:39.667747903 +0000
++++ ob/drivers/pci_database.h	2026-12-01 09:57:53.730575306 +0000
 @@ -1,3 +1,7 @@
 +/*
 + * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
@@ -541,11 +785,12 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
  typedef struct pci_config_t pci_config_t;
  
  struct pci_config_t {
-@@ -34,6 +38,14 @@
+@@ -34,6 +38,15 @@
  extern int macio_heathrow_config_cb(const pci_config_t *config);
  extern int macio_keylargo_config_cb(const pci_config_t *config);
  extern int vga_config_cb(const pci_config_t *config);
 +extern int radeon_config_cb(const pci_config_t *config);
++extern int rage128_config_cb(const pci_config_t *config);
 +
 +/* the names Apple's FCode gives an ATI Radeon of each family */
 +typedef struct radeon_family_t {
@@ -558,7 +803,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci_databas
  extern int bridge_config_cb(const pci_config_t *config);
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/forth/device/display.fs ob/forth/device/display.fs
 --- ob.orig/forth/device/display.fs	2026-07-04 20:02:42.000000000 +0100
-+++ ob/forth/device/display.fs	2026-11-30 18:06:39.667197256 +0000
++++ ob/forth/device/display.fs	2026-12-01 09:55:44.270186986 +0000
 @@ -3,6 +3,7 @@
  \ this code implements IEEE 1275-1994 ch. 5.3.6
  \ 
@@ -591,7 +836,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/forth/device/displa
    
 diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/forth/device/other.fs ob/forth/device/other.fs
 --- ob.orig/forth/device/other.fs	2026-07-04 20:02:42.000000000 +0100
-+++ ob/forth/device/other.fs	2026-11-30 18:06:39.667287883 +0000
++++ ob/forth/device/other.fs	2026-12-01 09:55:44.270296416 +0000
 @@ -3,6 +3,7 @@
  \ this code implements IEEE 1275-1994 ch. 5.3.7
  \ 
