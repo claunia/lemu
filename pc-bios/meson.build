@@ -29,6 +29,7 @@ blobs = [
   'ast27x0_bootrom.bin',
   'bios.bin',
   'bios-256k.bin',
+  'bios-i440bx.bin',
   'bios-microvm.bin',
   'qboot.rom',
   'vgabios.bin',
