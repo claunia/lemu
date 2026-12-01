@@ -2553,6 +2553,18 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
     case DST_X_Y:
         s->regs.dst_y = data & 0x3fff;
         s->regs.dst_x = (data >> 16) & 0x3fff;
+        /*
+         * DST_X_Y takes the top left corner: it sets the directions to left
+         * to right and top to bottom, and a reverse blit sets DP_CNTL after
+         * it (AmigaOS 4.1 does). ATI's Mac OS X Radeon 7000 driver clears
+         * DP_CNTL once and then blits from the top left corner with it.
+         * The driver writes it so through the CP too. The CP's type 3 2D
+         * packets keep the directions: they give the first corner in
+         * DP_CNTL's directions.
+         */
+        if (!s->cp.in_pkt3) {
+            s->regs.dp_cntl |= DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
+        }
         break;
     case DST_WIDTH_HEIGHT:
         s->regs.dst_height = data & 0x3fff;
