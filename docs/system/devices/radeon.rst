@@ -96,7 +96,9 @@ Properties
 ``romfile``
   The PCI ROM, ``vgabios-ati.bin`` (QEMU's SeaVGABIOS for the card) by
   default. ``romfile=`` (empty) gives none, for firmware that runs no x86
-  VGA BIOS.
+  VGA BIOS. In the AGP slot of ``mac99`` with a G4 the default is the ROM
+  of ATI's Mac card of the model, ``ati-mac-<model>.rom``, whose Open
+  Firmware FCode the firmware runs (see :doc:`../ppc/powermac`).
 
 What it does
 ~~~~~~~~~~~~
@@ -165,6 +167,11 @@ source have a ``run.sh`` for each.
      - ``-M hp-rx2660``: ``-vga radeon -global radeon.guest_hwcursor=true``
        (the machine makes it an ``es1000``)
      - The same as on PA-RISC
+   * - Mac OS X 10.3.9
+     - ``-M mac99``: ``-vga none -device radeon,model=rv280,vgamem_mb=64``
+       (in the AGP slot, with the Mac ROM)
+     - ATI's own drivers (``ATIRadeon8500.kext`` and the ATI ``ndrv``),
+       every mode and depth of the monitor
    * - AIX 5.3, 6.1 and 7.1
      - ``-M pseries``: ``-vga none -device
        radeon,model=es1000,romfile=,addr=0,guest_hwcursor=true``

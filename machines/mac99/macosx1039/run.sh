@@ -1,19 +1,18 @@
 #!/bin/sh
 # Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Mac OS X 10.3.9 on a Power Mac G4 (mac99): G4, 1 GB RAM, an ATI Radeon
-# 9200 (rv280) on the PCI bus with Apple's own ATI drivers, Sun GEM
-# Ethernet.
+# Mac OS X 10.3.9 on a Power Mac G4 (AGP Graphics) (mac99): G4, 1 GB RAM,
+# the ATI Rage 128 Pro of mac99 in its AGP slot with Apple's own Rage 128
+# drivers (ATIRage128.kext and the ATY,Rage128 ndrv), Sun GEM Ethernet.
 #
-# ROM=file.rom gives the card the ROM of an Apple ATI card (an Open
-# Firmware FCode image, such as the Radeon 9200 Mac Edition's): the patched
-# OpenBIOS runs its FCode as a Mac does, and Mac OS X gets the card as on a
-# Mac, with all the resolutions and depths of the monitor. MODEL= picks
-# the radeon model that goes with that ROM (rv280 by default; rv250d for a
-# Radeon 9000, r200 for an 8500, rv200 for a 7500, rv100 for a 7000).
-# Without ROM the firmware makes Apple's nodes itself; the ATI drivers
-# attach, but only in the mode of the firmware's console (-g).
-# Q= picks the QEMU binary.
+# The card runs the Open Firmware FCode of the ROM of Apple's card
+# (pc-bios/ati-mac-rage128p.rom), as on a Mac.
+#
+# MODEL= gives a Radeon instead, LEMU's radeon device with that model
+# (rv100, rv200, r200, rv250d, rv280, rv280b, r100), also in the AGP slot
+# and with the ROM of ATI's Mac card of that model. ROM=file.rom gives the
+# card another ROM (an Open Firmware FCode image). Q= picks the QEMU
+# binary.
 cd "$(dirname "$0")" || exit 1
 if [ -z "$Q" ]; then
     case "$(uname -s)-$(uname -m)" in
@@ -23,16 +22,18 @@ if [ -z "$Q" ]; then
     *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
     esac
 fi
+if [ -n "$MODEL" ]; then
+    set -- -vga none -device radeon,model=$MODEL,vgamem_mb=64${ROM:+,romfile=$ROM} "$@"
+elif [ -n "$ROM" ]; then
+    set -- -vga none -device ati-vga,romfile=$ROM "$@"
+fi
 # SDL on macOS drops the click that focuses a window
 export SDL_MOUSE_FOCUS_CLICKTHROUGH=1
 # The terminal holds the QEMU monitor.
 exec "$Q" \
  -name "Mac OS X 10.3.9 G4 MAC99" \
  -M mac99 -m 1G \
- -bios openbios-ppc-radeon \
  -g 1024x768x32 \
- -vga none \
- -device radeon,model=${MODEL:-rv280},vgamem_mb=64${ROM:+,romfile=$ROM} \
  -netdev user,id=n0 -device sungem,netdev=n0 \
  -drive file=macosx_10.3.9.qcow2,if=ide,index=0,format=qcow2 \
  -monitor stdio \
