@@ -3516,6 +3516,7 @@ static const VMStateDescription vmstate_radeon = {
         &vmstate_radeon_tcl,
         &vmstate_radeon_tiling,
         &vmstate_radeon_3d,
+        &vmstate_radeon_color,
         NULL
     },
 };

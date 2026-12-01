@@ -8308,7 +8308,10 @@ static void ati_rv100_fixed_function(void)
      *
      * X.Org rectangles omit vertex colors and leave alpha shading solid.
      * Solid shading takes RE_SOLID_COLOR on radeon (ati-vga kept the
-     * vertex colour), so set it to white.
+     * vertex colour), so set it to white. Their Gouraud colour is that
+     * of the last vertex that had one, the yellow of the polygon above:
+     * ATI's Mac OS X driver draws glBitmap as points without colour after
+     * a point in the raster colour.
      */
     qtest_writel(qts, mmio + R100_RE_SOLID_COLOR, UINT32_MAX);
     qtest_writel(qts, color_base + (24 * WIDTH + 42) * 4, 0);
@@ -8319,7 +8322,7 @@ static void ati_rv100_fixed_function(void)
                              driver_style_rectangle,
                              ARRAY_SIZE(driver_style_rectangle), 3);
     g_assert_cmphex(qtest_readl(qts, color_base +
-                                (24 * WIDTH + 42) * 4), ==, UINT32_MAX);
+                                (24 * WIDTH + 42) * 4), ==, 0xffffff00);
 
     /* Flat batches may use a different constant color per primitive. */
     qtest_writel(qts, color_base + (29 * WIDTH + 41) * 4, 0);

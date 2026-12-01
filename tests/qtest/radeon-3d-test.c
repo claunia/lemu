@@ -219,6 +219,31 @@ static void test_depth(void)
     stop(&t);
 }
 
+/*
+ * A vertex format without colour takes the colour of the last vertex that
+ * had one: ATI's Mac OS X driver draws glBitmap as points of x and y alone
+ * after a point in the raster colour.
+ */
+static void test_color_kept(void)
+{
+    uint32_t d[2 + 3 * 3] = {
+        VTX_Z, PRIM_RECTS | WALK_DATA | 3 << 16,
+        f2u(32), f2u(0), f2u(0.5f),
+        f2u(64), f2u(0), f2u(0.5f),
+        f2u(64), f2u(64), f2u(0.5f),
+    };
+    Ctx t;
+
+    start(&t);
+    clear(&t, DEPTH_16);
+    reg(&t, RB3D_CNTL, RB_COLOR_ARGB8888);
+    rect(&t, 0, 0, 32, 64, 0.5f, BLUE);
+    pkt3(&t, 0x29, d, ARRAY_SIZE(d));
+    g_assert_cmphex(pixel(&t, 8, 8), ==, BLUE);
+    g_assert_cmphex(pixel(&t, 48, 8), ==, BLUE);
+    stop(&t);
+}
+
 /* with back faces culled, the order of the vertices decides */
 static void test_cull(void)
 {
@@ -1012,6 +1037,7 @@ int main(int argc, char **argv)
     }
     qtest_add_func("/radeon-3d/depth", test_depth);
     qtest_add_func("/radeon-3d/cull", test_cull);
+    qtest_add_func("/radeon-3d/color-kept", test_color_kept);
     qtest_add_func("/radeon-3d/stencil", test_stencil);
     qtest_add_func("/radeon-3d/indexed", test_indexed);
     qtest_add_func("/radeon-3d/mipmap", test_mipmap);

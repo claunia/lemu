@@ -2773,7 +2773,11 @@ static void radeon_vtx_parse(ATI3DCtx *c, uint32_t fmt, uint32_t vf,
             v->rhw = 1.0f;
         }
     }
-    v->c[0] = v->c[1] = v->c[2] = v->c[3] = 1.0f;
+    if (s->tcl.color_set) {
+        memcpy(v->c, s->tcl.color, sizeof(v->c));
+    } else {
+        v->c[0] = v->c[1] = v->c[2] = v->c[3] = 1.0f;
+    }
     if (fmt & VTX_FPCOLOR) {
         /* without VF_COLOR_ORDER_RGBA blue comes first, as on the R200 */
         bool rgba = vf & VF_COLOR_ORDER_RGBA;
@@ -2787,6 +2791,10 @@ static void radeon_vtx_parse(ATI3DCtx *c, uint32_t fmt, uint32_t vf,
     }
     if (fmt & VTX_PKCOLOR) {
         radeon_unpack_color(d[i++], vf & VF_COLOR_ORDER_RGBA, v->c);
+    }
+    if (fmt & (VTX_FPCOLOR | VTX_FPALPHA | VTX_PKCOLOR)) {
+        memcpy(s->tcl.color, v->c, sizeof(v->c));
+        s->tcl.color_set = true;
     }
     trace_radeon_3d_vertex(v->x, v->y, fmt, vf, v->c[0] * 255, v->c[1] * 255,
                         v->c[2] * 255, v->c[3] * 255);
@@ -3423,6 +3431,27 @@ const VMStateDescription vmstate_radeon_3d = {
         VMSTATE_BOOL(tcl.indx_pending, RadeonState),
         VMSTATE_UINT32(tcl.indx_fmt, RadeonState),
         VMSTATE_UINT32(tcl.indx_vf, RadeonState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static bool radeon_color_needed(void *opaque)
+{
+    RadeonState *s = opaque;
+
+    return s->tcl.color_set;
+}
+
+/* the R100's colour of the last vertex that had one */
+const VMStateDescription vmstate_radeon_color = {
+    .name = "radeon/color",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = radeon_color_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(tcl.color_set, RadeonState),
+        VMSTATE_ARRAY(tcl.color, RadeonState, 4, 0, vmstate_info_uint32,
+                      float),
         VMSTATE_END_OF_LIST()
     },
 };
