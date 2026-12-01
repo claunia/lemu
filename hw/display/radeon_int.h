@@ -292,6 +292,13 @@ typedef struct RadeonTCLState {
     uint32_t st_alloc;
     uint32_t st_count;          /* vertices */
     uint32_t st_size;           /* dwords a vertex */
+    /*
+     * The R100's diffuse colour of the last vertex that had one: a vertex
+     * format without colour takes it (ATI's Mac OS X driver draws glBitmap
+     * as points of x and y in the colour of a point before them)
+     */
+    bool color_set;
+    float color[4];
 } RadeonTCLState;
 
 struct RadeonState {
@@ -434,5 +441,6 @@ extern const VMStateDescription vmstate_radeon_2d;
 extern const VMStateDescription vmstate_radeon_cp;
 extern const VMStateDescription vmstate_radeon_tcl;
 extern const VMStateDescription vmstate_radeon_3d;
+extern const VMStateDescription vmstate_radeon_color;
 
 #endif /* RADEON_INT_H */
