@@ -165,6 +165,8 @@ radeon_3d_texture_layout(int unit, uint32_t addr, int w, int h, int pitch, int t
 radeon_3d_tcl_vertex(int ir, int ig, int ib, int x, int y, int z, int w, int r, int g, int b) "colour in (%d,%d,%d)/1000 clip (%d,%d,%d,%d)/1000 rgb %d %d %d"
 radeon_3d_tcl_texcoord(int unit, int s, int t, int r, int q, uint32_t txformat_x) "unit %d in (%d,%d,%d,%d)/1000 txformat_x 0x%08x"
 radeon_3d_vtx_texcoord(int unit, int cnt, int s, int t, int r, int q) "unit %d comps %d (%d,%d,%d,%d)/1000"
+radeon_3d_vtx_color(uint32_t fmt0, uint32_t vf, int r, int g, int b, int a) "fmt0 0x%x vf 0x%x rgba (%d,%d,%d,%d)/1000"
+radeon_3d_target(uint32_t offset, uint32_t pitch, int sys, uint32_t planemask) "colour buffer 0x%08x pitch %u system %d planemask 0x%08x"
 radeon_3d_vbuf(uint32_t vf, uint32_t fmt0, int naos, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) "vf 0x%08x format 0x%x arrays %d size/stride 0x%x 0x%x 0x%x 0x%x"
 radeon_3d_vertex(int x, int y, uint32_t fmt, uint32_t vf, int r, int g, int b, int a) "(%d,%d) format 0x%x vf 0x%x rgba %d %d %d %d"
 radeon_cp_ring(uint32_t rptr, uint32_t wptr) "rptr %u wptr %u"
