@@ -3035,6 +3035,9 @@ static void r200_vtx_parse(uint32_t fmt0, uint32_t fmt1, uint32_t vf,
             break;
         }
     }
+    trace_radeon_3d_vtx_color(fmt0, vf, (int)(v->c[0] * 1000),
+                              (int)(v->c[1] * 1000), (int)(v->c[2] * 1000),
+                              (int)(v->c[3] * 1000));
     for (n = 0; n < 6; n++) {
         int cnt = (fmt1 >> (n * 3)) & 7;
 
@@ -3140,6 +3143,7 @@ static bool radeon_3d_setup(RadeonState *s, ATI3DCtx *c)
     }
     c->planemask = r3d(s, R3D_PLANEMASK);
     c->rop = r3d(s, R3D_ROPCNTL);
+    trace_radeon_3d_target(c->cb_offset, c->cb_pitch, c->cb_sys, c->planemask);
     /* on the R200, 0x2cc0 is PP_CNTL too (see radeon_r200_alias) */
     c->pp_cntl = r3d(s, R3D_PP_CNTL);
     c->pp_misc = r3d(s, R3D_PP_MISC);
@@ -3338,11 +3342,32 @@ static void radeon_3d_draw(RadeonState *s, uint32_t fmt, uint32_t vf,
     radeon_3d_finish(&c);
 }
 
+static void r200_draw_buf(RadeonState *s, uint32_t fmt0, uint32_t fmt1,
+                          uint32_t vf, const uint32_t *buf, uint32_t count,
+                          uint32_t size);
+
 static void radeon_3d_draw_vertices(RadeonState *s, uint32_t fmt, uint32_t vf,
                                  const uint32_t *d, uint32_t n)
 {
     if (VF_WALK(vf) == VF_WALK_IND) {
         qemu_log_mask(LOG_GUEST_ERROR, "radeon_3d: indices without a buffer\n");
+        return;
+    }
+    if (radeon_is_r200(s)) {
+        /*
+         * The R200 sends the vertices of the packet through its TCL too
+         * when SE_VAP_CNTL turns it on: Mac OS X 10.2's window server
+         * draws each window in screen coordinates and moves it into a
+         * buffer of its own with the viewport.
+         */
+        uint32_t fmt1 = r3d(s, R200_SE_VTX_FMT_1);
+        int size = r200_vtx_dwords(fmt, fmt1);
+        uint32_t count = size ? MIN(VF_NUM_VERTICES(vf), n / size) : 0;
+
+        if (count) {
+            r200_draw_buf(s, fmt, fmt1, vf, d, MIN(count, ATI_3D_MAX_VERTS),
+                          size);
+        }
         return;
     }
     radeon_3d_draw(s, fmt, vf, d, n, NULL, 0);
@@ -4123,10 +4148,6 @@ static void radeon_aos_gather(const RadeonTCLState *t, uint32_t *const *arr,
  * format, with the byte swap of SE_VAP_CNTL_STATUS (SE_CNTL_STATUS on the
  * R100), then go through the TCL if it is on.
  */
-static void r200_draw_buf(RadeonState *s, uint32_t fmt0, uint32_t fmt1,
-                          uint32_t vf, const uint32_t *buf, uint32_t count,
-                          uint32_t size);
-
 static void radeon_draw_aos(RadeonState *s, uint32_t fmt, uint32_t vf,
                          const uint32_t *idx, uint32_t nidx)
 {
