@@ -177,7 +177,7 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
  	{ "dma-alloc",		ob_pci_dma_alloc	},
  	{ "dma-free",		ob_pci_dma_free		},
  	{ "dma-map-in",		ob_pci_dma_map_in	},
-@@ -1053,6 +1176,506 @@
+@@ -1053,6 +1176,512 @@
  	return 0;
  }
  
@@ -667,6 +667,12 @@ diff -ruN -x obj-ppc -x build.err -x config-host.mak ob.orig/drivers/pci.c ob/dr
 +                            PCI_FN(config->dev));
 +    const pci_dev_t *pci_dev;
 +
++    /*
++     * A Mac's firmware leaves its cards bus masters: ATI's Mac OS 9
++     * drivers never set the bit, yet read the GART table and write back
++     * their scratch registers through it.
++     */
++    ob_pci_enable_bus_master(config);
 +    if (pci_run_rom_fcode(config)) {
 +        return 0;
 +    }
