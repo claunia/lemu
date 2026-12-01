@@ -50,7 +50,38 @@ Each folder has a `run.sh` for a disk of that guest in the same folder.
 |---|---|---|
 | [debian30](debian30/run.sh) | Debian 3.0r6, kernel 2.4.18-686, fglrx 3.2.8, Radeon 8500 (`r200`) | `agpgart: Detected Intel 440BX chipset`; fglrx's own agpgart finds the 440BX, X logs `[agp] enabling AGP with mode=0x1f000302`, `Direct rendering enabled`; `glxinfo` says direct rendering, `fglrxinfo` "Radeon 8500 (AIB) DDR Pentium III (SSE)". `glxgears` and `fgl_glxgears` draw right under a window manager (see below). |
 | [debian50](debian50/run.sh) | Debian 5.0.10, kernel 2.6.26, Radeon 9250 (`rv280`) | `agpgart: Detected an Intel 440BX Chipset`, AGP 2x; `writeback test succeeded`; `glxinfo`: "Mesa DRI R200 20060602 AGP 2x x86/MMX/SSE TCL", direct rendering; `glxgears` draws right. |
-| [win98](win98/run.sh) | Windows 98 SE, ATI CD 107 driver, Radeon VE (`rv100`) | Windows finds the 82443BX "to PCI bridge (with GART support)", the "to AGP controller" with the RADEON VE under it and the PIIX4. Its GART driver sets ATTBASE and flushes the GTLB; the ATI driver puts its AGP window in the aperture (`MC_AGP_LOCATION`, `AGP_BASE`). Quake II (OpenGL) runs. |
+| [win98](win98/run.sh) | Windows 98 SE, ATI CD 107 driver, Radeon VE (`rv100`) | Windows finds the 82443BX "to PCI bridge (with GART support)", the "to AGP controller" with the RADEON VE under it and the PIIX4. Its GART driver sets ATTBASE and flushes the GTLB; the ATI driver puts its AGP window in the aperture (`MC_AGP_LOCATION`, `AGP_BASE`). Quake II (OpenGL), Half-Life, Unreal Tournament (Direct3D), MDK2 (OpenGL) and Deus Ex (Direct3D) run without corruption, at about 1 to 4 frames a second under TCG. |
+
+Each folder also has a `README.txt` with the guest's notes. There is no
+release kit for this machine yet: the `run.sh` files run a QEMU of your
+own build (`Q=`) with the disk next to them.
+
+## The radeon here
+
+The card is the `radeon` device. In the AGP slot it needs `bus=agp.0`
+and `agp=on`, which gives it its AGP capability. Give `agp=on` here:
+`agp=auto`, the default, only turns AGP on behind a bridge that links a
+GART, as mac99's UniNorth does, and the 440BX's AGP bridge does not.
+`-vga radeon` puts the card in the slot with `agp=on` by itself. On the
+i440FX PC (`-M pc`) the same card is a PCI card:
+
+| Machine | Card |
+|---|---|
+| `-M pc-i440bx` (BX) | `-vga none -device radeon,model=rv100,agp=on,vgamem_mb=32,bus=agp.0` |
+| `-M pc` (FX) | `-vga none -device radeon,model=rv100,vgamem_mb=32` |
+
+`MODEL=` in each `run.sh` picks the model. Those seen working:
+
+| Model | Card | Guests |
+|---|---|---|
+| `rv100` | Radeon VE / 7000 (R100) | Windows 98 SE with ATI's driver, on BX and FX |
+| `r200` | Radeon 8500 (R200) | Debian 3.0 with fglrx 3.2.8: 2D and 3D (glxgears, fgl_glxgears, Quake III Arena), BX only |
+| `rv280` | Radeon 9250 (R200) | Debian 5.0 with Mesa's r200 DRI and TCL: glxgears over AGP 2x, Rune |
+
+- ATI's fglrx needs AGP, so it needs this machine. On a PCI-only machine
+  it says "PCI cards not yet supported".
+- XFree86 4.1's own radeon driver gives 2D and DRI on the Debian 3.0 disk.
+  Myth II runs there.
 
 To change the X configuration of the Debian 3.0 disk from PCI to AGP:
 
@@ -69,6 +100,10 @@ no `-i`).
 - `fgl_glxgears`' cube shows a few short dark dashes: fglrx clears its
   pbuffer partly through the depth unit, and the radeon does not fill
   every pixel there as the card does.
+- Half-Life on Windows 98 crashes when it quits and when it plays CD
+  audio. This is a bug of ATI's driver, which trips over SeaBIOS filling
+  the interrupt vectors nothing uses. An ISO of the game without audio
+  tracks works.
 - Windows 98 with the radeon stops at "Windows protection error" when it
   starts again without a power cycle (restart, or a reset of the VM),
   after ATI2VXAG.VXD loads. The i440FX PC does the same with this disk;
