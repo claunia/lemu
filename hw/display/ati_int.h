@@ -127,6 +127,9 @@ typedef struct ATIVGARegs {
     uint32_t default_tile;
 } ATIVGARegs;
 
+/* where the Rage 128 Pro has its AGP capability */
+#define ATI_AGP_CAP 0x50
+
 typedef struct ATICCEStream {
     uint64_t base;
     uint32_t pos;
@@ -139,6 +142,8 @@ typedef struct ATICCEStream {
 
 typedef struct ATICCEState {
     uint32_t pci_gart_page;
+    uint32_t agp_base;          /* the bus address of the AGP aperture */
+    uint32_t agp_cntl;
     uint32_t buffer_offset;
     uint32_t buffer_cntl;
     uint32_t buffer_wm_cntl;
@@ -235,6 +240,10 @@ struct ATIVGAState {
     QEMUTimer cce_timer;
     uint64_t cce_generation;
     bool default_rom;
+    OnOffAuto agp_mode;         /* the agp property: auto on an AGP bus */
+    bool agp;
+    AddressSpace agp_as;        /* the AGP aperture, through the GART */
+    bool agp_gart;
 };
 
 const char *ati_reg_name(int num);
