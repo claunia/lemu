@@ -2682,9 +2682,13 @@ void radeon_mm_write(void *opaque, hwaddr addr, uint64_t data,
          * this register between it and their blits.
          */
         s->regs.dp_cntl |= DST_X_LEFT_TO_RIGHT | DST_Y_TOP_TO_BOTTOM;
+        /*
+         * Only the write mask: ATI's Mac OS 9 driver sets CLR_CMP_MSK to
+         * the alpha byte, then blits its icons with GMC_WR_MSK_DIS and a
+         * colour key of 0, whose clear pixels are 0x00ffffff.
+         */
         if (data & GMC_WRITE_MASK_SET) {
             s->regs.dp_write_mask = UINT32_MAX;
-            s->regs.clr_cmp_mask = UINT32_MAX;
         }
         if (data & GMC_DST_CLR_CMP_FCN_CLEAR) {
             s->regs.clr_cmp_cntl &= ~(CLR_CMP_FN_SRC | CLR_CMP_FN_DST);

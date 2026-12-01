@@ -1835,9 +1835,9 @@ void ati_mmio_write(ATIVGAState *s, hwaddr addr, uint64_t data,
                               (s->regs.dp_datatype & HOST_BIG_ENDIAN_EN);
         s->regs.dp_mix = (data & GMC_ROP3_MASK) | (data & 0x7000000) >> 16;
         s->regs.dp_cntl |= DST_Y_TOP_TO_BOTTOM | DST_X_LEFT_TO_RIGHT;
+        /* only the write mask, as on the Radeon (see radeon.c) */
         if (data & GMC_WRITE_MASK_SET) {
             s->regs.dp_write_mask = UINT32_MAX;
-            s->regs.clr_cmp_mask = UINT32_MAX;
         }
         if (data & GMC_DST_CLR_CMP_FCN_CLEAR) {
             s->regs.clr_cmp_cntl &=
@@ -2482,6 +2482,8 @@ static void ati_vga_reset(DeviceState *dev)
 
     /* Reset mutable MMIO state, then apply the modeled device defaults. */
     memset(&s->regs, 0, sizeof(s->regs));
+    /* colour compare looks at every bit until a driver says otherwise */
+    s->regs.clr_cmp_mask = UINT32_MAX;
     /*
      * Reset PLL dividers, so drivers that work out the clocks from them
      * don't divide by zero. They are not active until the guest programs
