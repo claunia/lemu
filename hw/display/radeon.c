@@ -32,6 +32,9 @@
 
 #define ATI_DEBUG_HW_CURSOR 0
 
+/* where an AGP card has its AGP capability, as the real Radeons do */
+#define RADEON_AGP_CAP                  0x58
+
 /* the display registers and bits that radeon_regs.h does not have */
 #define CRTC_STATUS                     0x005c
 #define DAC_EXT_CNTL                    0x0280
@@ -3035,7 +3038,7 @@ static void radeon_vga_realize(PCIDevice *dev, Error **errp)
      * where the host has no GART.
      */
     if (s->agp) {
-        int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, 0x58,
+        int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, RADEON_AGP_CAP,
                                      PCI_AGP_SIZEOF, errp);
         if (cap < 0) {
             return;
@@ -3138,6 +3141,11 @@ static void radeon_vga_reset(DeviceState *dev)
     s->host_data.active = false;
     s->host_data.row = 0;
     s->host_data.col = 0;
+
+    /* a reset turns AGP off until a driver enables it again */
+    if (s->agp) {
+        pci_set_long(s->dev.config + RADEON_AGP_CAP + PCI_AGP_COMMAND, 0);
+    }
     radeon_2d_reset(s);
     /*
      * A reset clears the registers that are only stored, and the BIOS
