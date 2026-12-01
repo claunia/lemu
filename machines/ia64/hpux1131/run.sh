@@ -18,8 +18,10 @@ esac
 #   Ctrl-A c = QEMU monitor (again = back), Ctrl-A x = quit.
 # -use-usb-mouse-instead-of-tablet: the HP-UX X server takes a USB mouse,
 #   not a tablet.
+# -vga radeon: the rx2660's ES1000, the radeon device with model=es1000,
+#   which the machine sets itself.
 # guest_hwcursor=true: QEMU draws the mouse pointer into the screen, so it
-#   does not jump. -global alone turns the card off, so -vga ati comes too.
+#   does not jump. -global alone turns the card off, so -vga radeon comes too.
 #   Click in the window to use the mouse, Ctrl-Alt-G lets it go.
 # An idle HP-UX halts the CPU (kctune idle_cpu_hint_enable=1), so QEMU uses
 #   little host CPU.
