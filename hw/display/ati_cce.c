@@ -1003,6 +1003,29 @@ static const VMStateDescription vmstate_ati_cce_agp = {
     },
 };
 
+/*
+ * The PIO packet coming through PM4_FIFO_DATA, and the dwords so far of a
+ * type 3 packet: after the version 10 stream, so in a subsection
+ */
+static bool ati_cce_pio_needed(void *opaque)
+{
+    return true;
+}
+
+static const VMStateDescription vmstate_ati_cce_pio = {
+    .name = "ati-vga/cce/pio",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ati_cce_pio_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(pio_header, ATICCEState),
+        VMSTATE_UINT32(pio_count, ATICCEState),
+        VMSTATE_UINT32(pio_index, ATICCEState),
+        VMSTATE_UINT32_ARRAY(pkt3, ATICCEState, ATI_CCE_PKT3_MAX),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 const VMStateDescription vmstate_ati_cce = {
     .name = "ati-vga/cce",
     .version_id = 1,
@@ -1024,14 +1047,11 @@ const VMStateDescription vmstate_ati_cce = {
                              vmstate_ati_cce_stream, ATICCEStream),
         VMSTATE_UINT32(stream_count, ATICCEState),
         VMSTATE_BOOL(halted, ATICCEState),
-        VMSTATE_UINT32(pio_header, ATICCEState),
-        VMSTATE_UINT32(pio_count, ATICCEState),
-        VMSTATE_UINT32(pio_index, ATICCEState),
-        VMSTATE_UINT32_ARRAY(pkt3, ATICCEState, ATI_CCE_PKT3_MAX),
         VMSTATE_END_OF_LIST()
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_ati_cce_agp,
+        &vmstate_ati_cce_pio,
         NULL
     },
 };

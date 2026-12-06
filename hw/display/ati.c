@@ -2078,9 +2078,6 @@ static const VMStateDescription vmstate_ati_vga_regs = {
         VMSTATE_UINT32(gpio_vga_ddc, ATIVGARegs),
         VMSTATE_UINT32(gpio_dvi_ddc, ATIVGARegs),
         VMSTATE_UINT32(gpio_monid, ATIVGARegs),
-        VMSTATE_UINT32(amcgpio_mask, ATIVGARegs),
-        VMSTATE_UINT32(amcgpio_a, ATIVGARegs),
-        VMSTATE_UINT32(amcgpio_en, ATIVGARegs),
         VMSTATE_UINT32(config_cntl, ATIVGARegs),
         VMSTATE_UINT32_ARRAY(palette, ATIVGARegs, 256),
         VMSTATE_UINT32(crtc_h_total_disp, ATIVGARegs),
@@ -2261,14 +2258,39 @@ static int ati_vga_post_load(void *opaque, int version_id)
     return 0;
 }
 
+/* the AMC GPIO lines of the Rage 128 Pro, which came after version 10 */
+static bool ati_vga_amcgpio_needed(void *opaque)
+{
+    return true;
+}
+
+static const VMStateDescription vmstate_ati_vga_amcgpio = {
+    .name = "ati-vga/amcgpio",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ati_vga_amcgpio_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(regs.amcgpio_mask, ATIVGAState),
+        VMSTATE_UINT32(regs.amcgpio_a, ATIVGAState),
+        VMSTATE_UINT32(regs.amcgpio_en, ATIVGAState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/*
+ * Version 10 as it was when ati-vga was also the Radeon: the Radeon's
+ * fields stay in the stream as unused bytes, so that the snapshots of a
+ * Rage 128 from before still load. What came after is in subsections.
+ */
+#define ATI_VGA_V10_R100_3D_BYTES   17164   /* ati-vga/r100-3d */
+#define ATI_VGA_V10_FOG_BYTES       (256 + 1)
+#define ATI_VGA_V10_SCALER_BYTES    (256 * 4 + 1 + 1)
+#define ATI_VGA_V10_SURFACE_BYTES   (4 + 3 * 8 * 4)
+
 static const VMStateDescription vmstate_ati_vga = {
     .name = "ati-vga",
-    /*
-     * 11 dropped the R100 state; 12 added the CCE's PIO packet and the AMC
-     * GPIO lines. Older streams do not load.
-     */
-    .version_id = 12,
-    .minimum_version_id = 12,
+    .version_id = 10,
+    .minimum_version_id = 1,
     .pre_save = ati_vga_pre_save,
     .post_load = ati_vga_post_load,
     .fields = (const VMStateField[]) {
@@ -2283,12 +2305,15 @@ static const VMStateDescription vmstate_ati_vga = {
                        vmstate_ati_host_data, ATIHostDataState),
         VMSTATE_UINT8_ARRAY(host_data.pending, ATIVGAState, 3),
         VMSTATE_UINT8(host_data.pending_count, ATIVGAState),
+        VMSTATE_UNUSED(4),                      /* rbbm_guicntl */
         VMSTATE_UINT32(regs.clr_cmp_cntl, ATIVGAState),
         VMSTATE_UINT32(regs.clr_cmp_clr_src, ATIVGAState),
         VMSTATE_UINT32(regs.clr_cmp_clr_dst, ATIVGAState),
         VMSTATE_UINT32(regs.clr_cmp_mask, ATIVGAState),
         VMSTATE_UINT32(regs.brush_y_x, ATIVGAState),
         VMSTATE_UINT32_ARRAY(regs.brush_data, ATIVGAState, 64),
+        VMSTATE_UNUSED(ATI_VGA_V10_R100_3D_BYTES),
+        VMSTATE_UNUSED(ATI_VGA_V10_FOG_BYTES),
         VMSTATE_UINT32(crtc_offset_active, ATIVGAState),
         VMSTATE_UINT32(crtc_pitch_active, ATIVGAState),
         VMSTATE_INT64(crtc_frame_elapsed_ns, ATIVGAState),
@@ -2298,6 +2323,8 @@ static const VMStateDescription vmstate_ati_vga = {
         VMSTATE_BOOL(crtc_fix_vsync_timing, ATIVGAState),
         VMSTATE_UINT32(regs.clock_cntl_index, ATIVGAState),
         VMSTATE_UINT32_ARRAY(regs.pll, ATIVGAState, ATI_PLL_REG_COUNT),
+        VMSTATE_UNUSED(8),                      /* DAC_EXT_CNTL, _MACRO_CNTL */
+        VMSTATE_UNUSED(ATI_VGA_V10_SCALER_BYTES),
         VMSTATE_UINT32_ARRAY(regs.pll_active, ATIVGAState, 5),
         VMSTATE_BOOL(regs.pll_pending, ATIVGAState),
         VMSTATE_UINT32_ARRAY(regs.bres, ATIVGAState, 3),
@@ -2306,12 +2333,17 @@ static const VMStateDescription vmstate_ati_vga = {
         VMSTATE_UINT32(regs.scale_3d_cntl, ATIVGAState),
         VMSTATE_UINT32(regs.scale_3d_datatype, ATIVGAState),
         VMSTATE_UINT8(crtc_tile_line_active, ATIVGAState),
+        VMSTATE_UNUSED(ATI_VGA_V10_SURFACE_BYTES),
         VMSTATE_STRUCT(cce, ATIVGAState, 0, vmstate_ati_cce, ATICCEState),
         VMSTATE_TIMER(cce_timer, ATIVGAState),
         VMSTATE_STRUCT(bbi2c, ATIVGAState, 0,
                        vmstate_ati_bitbang_i2c, bitbang_i2c_interface),
         VMSTATE_TIMER(vblank_timer, ATIVGAState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_ati_vga_amcgpio,
+        NULL
     },
 };
 
