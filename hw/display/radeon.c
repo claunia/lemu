@@ -3621,6 +3621,13 @@ static int radeon_post_load(void *opaque, int version_id)
         (uint64_t)s->crtc_frame_elapsed_ns >= radeon_crtc_frame_ns(s) ||
         (s->cursor_size != 0 && s->cursor_size != 64) ||
         s->vis_xm < 0 || s->vis_xm > 3 ||
+        /* MM_DATA reaches 4 bytes at MM_INDEX, which a write aligns */
+        s->regs.mm_index & 3 ||
+        /* the pinned visible buffer is reordered in place */
+        (s->vis_pin && (s->vis_lo > s->vis_hi ||
+                        s->vis_hi >= s->vga.vram_size)) ||
+        /* the cursor's place is 16 bits of CUR_HORZ_VERT_POSN each */
+        s->vga.hw_cursor_x > 0xffff || s->vga.hw_cursor_y > 0xffff ||
         s->bbi2c.state < STOPPED || s->bbi2c.state > SENT_NACK ||
         s->bbi2c.last_data < 0 || s->bbi2c.last_data > 1 ||
         s->bbi2c.last_clock < 0 || s->bbi2c.last_clock > 1 ||
