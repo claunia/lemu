@@ -1081,6 +1081,7 @@ void radeon_2d_blt(RadeonState *s)
                          radeon_vram_xm(s, ctx.dst_offset));
     if (radeon_2d_do_blt(&ctx, s->use_pixman, &vis)) {
         radeon_set_dirty(&ctx, &vis);
+        radeon_cp_charge_2d(s, (uint64_t)vis.width * vis.height);
     }
     radeon_2d_complete(s);
 }
@@ -1155,6 +1156,7 @@ void radeon_2d_line(RadeonState *s, uint32_t end)
         return;
     }
     n = MAX(dx, dy) + (s->regs.dp_cntl & DST_LAST_PEL ? 1 : 0);
+    radeon_cp_charge_2d(s, n);
     while (n--) {
         radeon_2d_line_pixel(&ctx, x, y, &box);
         e = err;
@@ -1190,6 +1192,7 @@ void radeon_2d_bresenham(RadeonState *s, uint32_t err, uint32_t inc,
     if (!radeon_2d_line_setup(s, &ctx)) {
         return;
     }
+    radeon_cp_charge_2d(s, length);
     for (unsigned int i = 0; i < length; i++) {
         radeon_2d_line_pixel(&ctx, x, y, &box);
         error += (int32_t)inc;

@@ -438,6 +438,7 @@ void radeon_cp_reset(RadeonState *s);
 void radeon_cp_init(RadeonState *s);
 void radeon_cp_exit(RadeonState *s);
 bool radeon_cp_busy(RadeonState *s);
+void radeon_cp_charge_2d(RadeonState *s, uint64_t pixels);
 
 #define RADEON_GUI_IDLE_INT BIT(19)
 
