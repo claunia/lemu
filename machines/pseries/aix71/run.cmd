@@ -1,5 +1,4 @@
 @echo off
-rem Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 cd /d "%~dp0"
 rem SLOF runs nvramrc at every boot; it evaluates the device-tree fixes for AIX
 rem in aixrc1, the PCI graphics and USB fixes in aixrc2 and the ES1000 display

@@ -1,5 +1,4 @@
 @echo off
-rem Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 cd /d "%~dp0"
 rem HP-UX 11i v3 (B.11.31) for Itanium on an HP rx2660: one CPU, 4 GB RAM. See run.sh.
 rem The window shows the boot, then the CDE login. The terminal has its own login.

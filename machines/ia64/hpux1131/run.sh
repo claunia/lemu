@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 # HP-UX 11i v3 (B.11.31) for Itanium on an HP rx2660: one Itanium 2 CPU, 4 GB RAM,
 # LSI SAS1068 disk, Broadcom BCM5704 network, ATI ES1000 graphics with CDE,

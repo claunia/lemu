@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Windows 98 SE on the 440BX machine, with a Radeon VE (MODEL=rv100) in the

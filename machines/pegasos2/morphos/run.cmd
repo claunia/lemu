@@ -1,7 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-rem Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 rem MorphOS 3.21 on a Genesi/bPlan Pegasos II (pegasos2): MPC7457 G4, 1 GB RAM. See run.sh.
 rem set MODEL=rv100 before run.cmd for a Radeon 7000 instead of the Radeon 9250 (rv280).
 if "%MODEL%"=="" set MODEL=rv280

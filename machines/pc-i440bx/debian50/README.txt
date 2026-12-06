@@ -9,4 +9,3 @@ CD-ROM: in the QEMU monitor, change cd0 file.iso (run.sh gives -monitor none; ad
 Network is QEMU user mode NAT on an Intel e1000.
 
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2). Notes on this machine: machines/pc-i440bx/README.md and docs/system/i386/pc-i440bx.rst there.
-Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>

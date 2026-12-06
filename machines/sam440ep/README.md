@@ -1,7 +1,5 @@
 # AmigaOS 4.1 on the ACube Sam440ep (sam440ep)
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 **TL;DR** `aos41/run.sh` boots AmigaOS 4.1 on `-M sam440ep` from a U-Boot
 built from source. Graphics (Radeon Mobility M9 with 64 MB, 2D, CP and 3D
 for compositing and Warp3D), network (the on-chip EMAC) and sound (CS4281, playback)

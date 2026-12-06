@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Mac OS X 10.0.4 on a Power Mac G4 (AGP Graphics) (mac99): G4, 1 GB RAM,
 # an ATI Radeon 7200 (the first Radeon) in the AGP slot, Sun GEM Ethernet.

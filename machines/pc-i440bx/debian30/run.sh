@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Debian GNU/Linux 3.0r6 (kernel 2.4.18-686, ATI's fglrx 3.2.8) on the
