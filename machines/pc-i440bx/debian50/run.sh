@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Debian GNU/Linux 5.0.10 (kernel 2.6.26, Mesa's radeon DRI) on the 440BX

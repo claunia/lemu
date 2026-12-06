@@ -1,7 +1,5 @@
 # MorphOS 3.21 and AmigaOS 4.1 Final Edition Update 1 on the Genesi/bPlan Pegasos II (pegasos2)
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 **TL;DR** `morphos/run.sh` boots MorphOS 3.21 on `-M pegasos2` through
 QEMU's Virtual Open Firmware; `aos41feu1/run.sh` boots AmigaOS 4.1 Final
 Edition Update 1 through bPlan's SmartFirmware in the board's flash. Graphics

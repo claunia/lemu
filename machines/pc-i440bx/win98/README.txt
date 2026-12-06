@@ -12,4 +12,3 @@ Restart: Windows 98 with this driver stops at "Windows protection error" after A
 Windows 98 is not free software; neither is ATI's driver.
 
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2). Notes on this machine: machines/pc-i440bx/README.md and docs/system/i386/pc-i440bx.rst there.
-Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>

@@ -1,7 +1,5 @@
 # IBM pSeries (sPAPR)
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 `-M pseries` runs AIX 5.3, 6.1, 7.1, 7.2 and 7.3 as a logical partition
 under TCG. Each system with a ready-to-run tarball has a folder here with
 its `run.sh`, `run.cmd` and `README.txt`: `aix53`, `aix61`, `aix71`,

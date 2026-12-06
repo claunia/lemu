@@ -1,7 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-rem Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 rem Mac OS 9.1 on a Power Mac G4 (AGP Graphics) (mac99) with an ATI Rage 128 Pro. See run.sh.
 rem set MODEL= before run.cmd for another card: rv100 (Radeon 7000), rv280 (Radeon 9200).
 if "%MODEL%"=="" set MODEL=rage128

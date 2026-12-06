@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 # MorphOS 3.21 on a Genesi/bPlan Pegasos II (pegasos2): MPC7457 G4, 1 GB RAM,
 # a 64 MB Radeon 9250 in the AGP slot, on-board VIA Rhine-II Ethernet and

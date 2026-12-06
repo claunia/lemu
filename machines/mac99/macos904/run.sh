@@ -1,5 +1,4 @@
 #!/bin/sh
-# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Mac OS 9.0.4 on a Power Mac G4 (AGP Graphics) (mac99): G4, 512 MB RAM,
 # an ATI Rage 128 Pro in the AGP slot, Sun GEM Ethernet.

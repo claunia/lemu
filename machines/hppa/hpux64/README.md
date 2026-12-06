@@ -1,7 +1,5 @@
 # 64-bit HP-UX 11i v1 and v2 on the HP C3700
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 **TL;DR** `-M C3700` runs 64-bit HP-UX 11i v1 (B.11.11) and 11i v2 (B.11.23) on one
 PA-8700 CPU. Both install from their CDs, boot from disk to the console login, and run
 Java and CDE on an emulated HP VISUALIZE-EG PCI card. Nine QEMU changes and eight firmware

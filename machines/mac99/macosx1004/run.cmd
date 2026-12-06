@@ -1,7 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-rem Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 rem Mac OS X 10.0.4 on a Power Mac G4 (AGP Graphics) (mac99) with an ATI Radeon 7200 (the first Radeon). See run.sh.
 rem Mac OS X 10.0 knows no other Radeon. MODEL=rage128 gives the Rage 128 Pro (untested).
 if "%MODEL%"=="" set MODEL=r100

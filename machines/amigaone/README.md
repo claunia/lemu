@@ -1,7 +1,5 @@
 # AmigaOS 4.0 on the AmigaOne (amigaone)
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 **TL;DR** `aos40/run.sh` boots AmigaOS 4.0 on `-M amigaone` from a U-Boot
 built from source. Graphics (`radeon,model=rv100`, a Radeon 7000, 2D),
 network (3Com 3C920) and sound (VIA AC97, playback and recording) work.

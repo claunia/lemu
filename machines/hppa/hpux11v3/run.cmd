@@ -1,5 +1,4 @@
 @echo off
-rem Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 cd /d "%~dp0"
 rem HP-UX 11i v3 (B.11.31) on an HP A400 (PA-8700): one CPU, 4 GB RAM, Radeon 7500. See run.sh.
 rem The card is the system console. set CONSOLE=serial before run.cmd: the console is the terminal (see run.sh).

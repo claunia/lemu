@@ -1,7 +1,5 @@
 # The 440BX AGPset PC (pc-i440bx)
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 **TL;DR** `-M pc-i440bx` (or `-M bx`) is a PC with Intel's 440BX AGPset,
 like an Asus P2B or an Abit BX6, with a real AGP slot. Put an AGP card in
 it with `-device radeon,agp=on,bus=agp.0`. Old drivers then find the

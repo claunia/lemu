@@ -1,7 +1,5 @@
 # Itanium (IA-64)
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 `qemu-system-ia64` runs Itanium guests. The target, the machines and the
 EFI firmware come from github.com/syunnPC/qemu-system-ia64.
 
