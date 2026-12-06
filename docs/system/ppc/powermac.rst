@@ -39,6 +39,11 @@ and depth of the monitor and the hardware cursor. Mac OS 9.0.4, 9.1 and
 the AGP bridge's GART up, and ATI's drivers keep their command buffers in
 AGP memory.
 
+The ROMs of ATI's Mac cards are ATI's firmware and are not part of QEMU's
+source: ``pc-bios/README`` says where to get them. Put them in
+``pc-bios`` before building, or in a data directory given with ``-L``.
+Without its ROM, Mac OS 9 stops at the desktop on the Rage 128 Pro.
+
 For a Radeon instead, give ``-vga none -device radeon,model=...``: an
 ``ati-vga`` or ``radeon`` given without a bus goes in the AGP slot too
 (a ``radeon`` unless ``agp=off``), and without ``romfile=`` it gets the
