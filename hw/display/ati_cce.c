@@ -517,6 +517,19 @@ static void cce_pkt3_word(ATIVGAState *s, uint32_t header, uint32_t index,
     }
 }
 
+/*
+ * Registers a packet may not write: PM4_FIFO_DATA would feed the CCE from
+ * inside the CCE, and MM_INDEX and MM_DATA reach it the same way (MM_DATA
+ * with MM_INDEX at PM4_FIFO_DATA_EVEN), each word one level deeper, as many
+ * as the guest likes.
+ */
+static bool cce_reg_forbidden(hwaddr reg)
+{
+    return reg >= ATI_RAGE128_MMIO_SIZE ||
+           (reg >= PM4_FIFO_DATA_EVEN && reg <= PM4_FIFO_DATA_ODD + 3) ||
+           reg <= MM_DATA + 3;
+}
+
 static bool cce_process_word(ATIVGAState *s, ATICCEStream *stream)
 {
     ATICCEState *c = &s->cce;
@@ -565,8 +578,7 @@ static bool cce_process_word(ATIVGAState *s, ATICCEStream *stream)
             reg += stream->packet_index * 4;
         }
     }
-    if (reg >= ATI_RAGE128_MMIO_SIZE ||
-        !ati_cce_consume_work(s, 1, false)) {
+    if (cce_reg_forbidden(reg) || !ati_cce_consume_work(s, 1, false)) {
         return false;
     }
     if (reg == PM4_IW_INDSIZE) {
@@ -708,6 +720,8 @@ static void cce_run_indirect(ATIVGAState *s)
 {
     ATICCEState *c = &s->cce;
     uint64_t generation = s->cce_generation;
+    uint64_t command_work = CCE_MAX_WORDS;
+    uint64_t blit_work = ATI_2D_MAX_PIXELS;
 
     c->processing = true;
     c->pio_run = true;
@@ -726,12 +740,22 @@ static void cce_run_indirect(ATIVGAState *s)
             c->stream_count--;
             continue;
         }
+        /*
+         * As in the ring: the words and the pixels of all the buffers
+         * together are limited, not only those of one word, or nested
+         * buffers of big blits would hold the BQL for as long as they like
+         */
+        if (!command_work || !blit_work) {
+            break;
+        }
         c->command_budget = CCE_MAX_WORDS;
         c->blit_budget = CCE_MAX_BLIT_WORK;
         c->budget_exhausted = false;
         if (!cce_process_word(s, stream)) {
             break;
         }
+        command_work -= MIN(command_work, CCE_MAX_WORDS - c->command_budget);
+        blit_work -= MIN(blit_work, CCE_MAX_BLIT_WORK - c->blit_budget);
     }
     if (generation == s->cce_generation && c->stream_count) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -785,8 +809,7 @@ static void cce_pio_word(ATIVGAState *s, uint32_t value)
             reg += index * 4;
         }
     }
-    if (reg >= ATI_RAGE128_MMIO_SIZE ||
-        (reg >= PM4_FIFO_DATA_EVEN && reg <= PM4_FIFO_DATA_ODD + 3)) {
+    if (cce_reg_forbidden(reg)) {
         return;
     }
     if (reg == PM4_IW_INDSIZE) {
