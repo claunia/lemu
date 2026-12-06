@@ -34,6 +34,22 @@
 static const Property ide_props[] = {
     DEFINE_PROP_UINT32("unit", IDEDevice, unit, -1),
     DEFINE_PROP_BOOL("win2k-install-hack", IDEDevice, win2k_install_hack, false),
+    /*
+     * A register write or a new command while a PIO transfer waits for the
+     * host (DRQ) ends that transfer and is taken, as on old drives.
+     * UnixWare 1.0's IDE driver sends IDENTIFY, never reads its data, then
+     * sets up and sends the next command.
+     */
+    DEFINE_PROP_BOOL("cmd-during-drq", IDEDevice, cmd_during_drq, false),
+    /*
+     * A command without data (SET PARAMETERS, RECALIBRATE, SEEK ...) ends
+     * this many microseconds after it is written, with BSY set until then,
+     * as on a real drive. QEMU otherwise raises its interrupt before the
+     * host's write returns. INTERACTIVE UNIX 3.0's IDE driver sleeps for
+     * that interrupt only after the write, and waits forever for one that
+     * came too early. 0 (default) ends them at once.
+     */
+    DEFINE_PROP_UINT32("cmd-delay-us", IDEDevice, cmd_delay_us, 0),
 };
 
 static void ide_qdev_realize(DeviceState *qdev, Error **errp)
