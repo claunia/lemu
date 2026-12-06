@@ -1,5 +1,3 @@
-Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (LEMU entries)
-
 - SeaBIOS (bios.bin) is the successor of pc bios.
   See http://www.seabios.org/ for more information.
 
@@ -112,9 +110,15 @@ Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (LEMU entries)
 
 - ati-mac-*.rom are the PCI option ROMs of ATI's Macintosh graphics cards,
   dumped from the cards: Open Firmware FCode images (PCI code type 1) with
-  ATI's Mac OS driver (ndrv). They are ATI's copyrighted firmware, shipped
-  so that mac99 can run them as a Power Mac does. Each goes with the model
-  of the radeon or ati-vga device of the same PCI ID:
+  ATI's Mac OS driver (ndrv). They are ATI's copyrighted firmware and are
+  not in git. They come from "Original ATI PPC Roms" in the Macintosh
+  Repository's "ATI and NVIDIA video card ROM files"
+  (https://www.macintoshrepository.org/28211-ati-and-nvidia-video-card-rom-files),
+  renamed as below. Put them in this folder: the build installs those it
+  finds, mac99 gives each card the ROM of its model, and
+  machines/mac99/release/mkrelease.sh puts them in the mac99 kits. Mac OS 9
+  does not run on the Rage 128 Pro without its ROM. Each goes with the
+  model of the radeon or ati-vga device of the same PCI ID:
 
   ati-mac-rage128p.rom  1002:5046  Rage 128 Pro (Apple OEM, 1.36)  ati-vga
   ati-mac-r100.rom      1002:5144  Radeon 7200 AGP (retail, 2.24)  radeon,model=r100

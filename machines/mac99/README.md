@@ -1,7 +1,5 @@
 # Mac OS 9 and Mac OS X on the Power Mac G4 (mac99) with an ATI card
 
-<!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
-
 **TL;DR** `-M mac99` with a G4 is a Power Mac G4 (AGP Graphics): its
 default card is an ATI Rage 128 Pro in the AGP slot, with the ROM of
 Apple's card. A `radeon` given with `-device` goes in the AGP slot too.
@@ -50,7 +48,12 @@ On `mac99` with a G4 CPU (the default of `qemu-system-ppc`):
   AGP bus too (a `radeon` unless `agp=off`), and `-device radeon` turns
   the default card off;
 - a card in the AGP slot without `romfile=` gets the ROM of ATI's Mac card
-  of its PCI ID from pc-bios, as Macs had them:
+  of its PCI ID from pc-bios, as Macs had them. These are ATI's firmware
+  and not in git: they come from "Original ATI PPC Roms" in the
+  [Macintosh Repository](https://www.macintoshrepository.org/28211-ati-and-nvidia-video-card-rom-files),
+  renamed as in the table; put them in `pc-bios` before you build or make
+  a kit (`release/mkrelease.sh` copies them into the kits). Mac OS 9 on
+  the Rage 128 Pro needs its ROM: without it, it stops at the desktop.
 
 | ROM | PCI ID | Card | Device | Nodes its FCode makes |
 |---|---|---|---|---|

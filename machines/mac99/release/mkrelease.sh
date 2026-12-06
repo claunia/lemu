@@ -20,6 +20,14 @@ set -e
 [ $# -eq 4 ] || { echo "usage: $0 OS VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
+# The kits carry all the Mac ROMs (MODEL= can pick any card). They are
+# ATI's firmware, not in git: see pc-bios/README for where they come from.
+for f in rage128p r100 rv100 rv200 r200 rv250d rv280 rv280b; do
+    if [ ! -f "$top/pc-bios/ati-mac-$f.rom" ]; then
+        echo "pc-bios/ati-mac-$f.rom is missing: see pc-bios/README" >&2
+        exit 1
+    fi
+done
 os=$1 vm=$2 bin=$3
 [ -f "$here/../$os/run.sh" ] || { echo "unknown OS: $os" >&2; exit 1; }
 disk=$(sed -n 's/.*-drive file=\([^,]*\),.*/\1/p' "$here/../$os/run.sh")
