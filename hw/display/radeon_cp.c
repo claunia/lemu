@@ -90,6 +90,14 @@
 
 /* how much is run at once: dwords read, plus the cost of what they do */
 #define CP_WORK_SLICE           (2 << 20)
+/*
+ * A drain runs everything queued at once, but not without end: a ring
+ * packet that writes CP_RB_RPTR back would loop for ever with the BQL held.
+ * What is left past this goes on from the timer.
+ */
+#define CP_DRAIN_WORK           (64 * CP_WORK_SLICE)
+/* pixels drawn by the 2D engine for one unit of work */
+#define CP_2D_PIXELS_PER_WORK   4
 #define CP_VERTEX_WORK          8           /* per vertex, besides its data */
 #define CP_CURSOR_WORK          (64 * 64)   /* a host cursor rebuilt */
 #define CP_RESUME_NS            1000
@@ -1485,15 +1493,18 @@ static bool radeon_cp_ib_dword(RadeonState *s, RadeonCPStream *st,
     return true;
 }
 
-/* Runs the indirect buffers and the ring, a slice at a time with budget */
-static void radeon_cp_run(RadeonState *s, bool budget)
+/*
+ * Runs the indirect buffers and the ring: a slice at a time with slice,
+ * or for a drain, as much as CP_DRAIN_WORK at once. Either has a budget.
+ */
+static void radeon_cp_run(RadeonState *s, bool slice)
 {
     if (s->cp.running) {
         return;
     }
     s->cp.running = true;
     timer_del(s->cp.resume);
-    s->cp.work = CP_WORK_SLICE;
+    s->cp.work = slice ? CP_WORK_SLICE : CP_DRAIN_WORK;
     s->cp.slice_packets = 0;
     for (;;) {
         RadeonCPParser *p;
@@ -1504,7 +1515,7 @@ static void radeon_cp_run(RadeonState *s, bool budget)
 
             p = &st->p;
             if (p->ready) {
-                if (!radeon_cp_exec(s, p, budget)) {
+                if (!radeon_cp_exec(s, p, true)) {
                     break;
                 }
                 continue;
@@ -1519,7 +1530,7 @@ static void radeon_cp_run(RadeonState *s, bool budget)
                 s->cp.ib_depth--;
                 continue;
             }
-            if (budget && s->cp.work <= 0) {
+            if (s->cp.work <= 0) {
                 radeon_cp_pause(s);
                 break;
             }
@@ -1531,7 +1542,7 @@ static void radeon_cp_run(RadeonState *s, bool budget)
         } else {
             p = &s->cp.ring;
             if (p->ready) {
-                if (!radeon_cp_exec(s, p, budget)) {
+                if (!radeon_cp_exec(s, p, true)) {
                     break;
                 }
                 continue;
@@ -1539,7 +1550,7 @@ static void radeon_cp_run(RadeonState *s, bool budget)
             if (!s->cp.fifo_count && !radeon_cp_fetch(s)) {
                 break;
             }
-            if (budget && s->cp.work <= 0) {
+            if (s->cp.work <= 0) {
                 radeon_cp_pause(s);
                 break;
             }
@@ -1565,6 +1576,17 @@ static void radeon_cp_resume(void *opaque)
     guard->engaged_in_io = true;
     radeon_cp_run(s, true);
     guard->engaged_in_io = engaged;
+}
+
+/*
+ * What the 2D engine drew for a packet costs against the slice too: a
+ * packet of a few dwords can fill the whole screen many times.
+ */
+void radeon_cp_charge_2d(RadeonState *s, uint64_t pixels)
+{
+    if (s->cp.running) {
+        s->cp.work -= pixels / CP_2D_PIXELS_PER_WORK + 1;
+    }
 }
 
 bool radeon_cp_busy(RadeonState *s)
