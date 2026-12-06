@@ -302,6 +302,7 @@ typedef struct RadeonTCLState {
     uint32_t st_alloc;
     uint32_t st_count;          /* vertices */
     uint32_t st_size;           /* dwords a vertex */
+    uint32_t st_fmt0, st_fmt1;  /* SE_VTX_FMT_0 and _1 of those vertices */
     /*
      * The R100's diffuse colour of the last vertex that had one: a vertex
      * format without colour takes it (ATI's Mac OS X driver draws glBitmap
