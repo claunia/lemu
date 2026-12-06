@@ -1501,6 +1501,19 @@ static const TypeInfo hp_rx2660_management_types[] = {
     },
 };
 
+/*
+ * The Radeon 7000 and ES1000 of these machines were ati-vga's, and -vga ati
+ * gave them: they are the radeon device now, which -vga ati still gives,
+ * with the -global settings given for ati-vga (guest_hwcursor).
+ */
+static void hp_zx_vga_ati_is_radeon(void)
+{
+    if (vga_interface_type == VGA_ATI) {
+        vga_interface_type = VGA_RADEON;
+        qdev_prop_alias_globals("ati-vga", "radeon");
+    }
+}
+
 static bool hp_rx2660_create_pci_devices(HPZX6000MachineState *s, Error **errp)
 {
     static const char *const management_types[] = {
@@ -1518,6 +1531,7 @@ static bool hp_rx2660_create_pci_devices(HPZX6000MachineState *s, Error **errp)
     BusState *usb_bus;
     unsigned int function;
 
+    hp_zx_vga_ati_is_radeon();
     s->rv100 = pci_vga_new();
     if (s->rv100) {
         g_autofree char *legacy_name =
@@ -1647,6 +1661,7 @@ static bool hp_zx_create_vga(HPZX6000MachineState *s, Error **errp)
 {
     PCIBus *vga = hp_zx_root_bus(s, s->profile->vga_root);
 
+    hp_zx_vga_ati_is_radeon();
     s->rv100 = pci_vga_new();
     if (s->rv100) {
         g_autofree char *legacy_name =
