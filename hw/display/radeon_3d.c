@@ -75,6 +75,7 @@
 #include "qemu/osdep.h"
 #include <math.h>
 #include "qemu/log.h"
+#include "qemu/units.h"
 #include "migration/vmstate.h"
 #include "radeon_int.h"
 #include "radeon_regs.h"
@@ -411,9 +412,23 @@ static inline uint32_t f2u(float f)
     return v;
 }
 
+/*
+ * Whether len bytes at off are in the video memory. In 64 bits: an offset
+ * near 4 GiB (DEPTHOFFSET 0xffffffc0) must not wrap around to a small end.
+ */
+static inline bool radeon_vram_fits(RadeonState *s, uint64_t off,
+                                    uint64_t len)
+{
+    return off <= s->vga.vram_size && len <= s->vga.vram_size - off;
+}
+
+/* the most a texture takes: 2048x2048 ARGB8888 with all its levels is 22 MB */
+#define RADEON_TEX_MAX_BYTES    (64 * MiB)
+
+/* to [0, 1]; NaN gives 0, so that it cannot index a table */
 static inline float clampf(float v)
 {
-    return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+    return v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
 }
 
 /*
@@ -1029,7 +1044,7 @@ static bool radeon_tex_map(RadeonState *s, uint32_t addr, uint32_t size,
     uint32_t start;
 
     if (radeon_gpu_vram_offset(s, addr, &start) &&
-        start + size <= s->vga.vram_size) {
+        radeon_vram_fits(s, start, size)) {
         *data = s->vga.vram_ptr + start;
         *xm = radeon_vram_xm(s, start);
         *copy = NULL;
@@ -1080,7 +1095,7 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
     uint32_t offset = r3d(s, c->r200 ? R200_PP_TXOFFSET(n) :
                                        R3D_PP_TXOFFSET(n));
     uint32_t addr = offset & ~0x1f;
-    uint32_t size = 0;
+    uint64_t size = 0;
     int i, max;
 
     t->fmt = TXF_FORMAT(fmt);
@@ -1187,6 +1202,17 @@ static bool radeon_tex_setup(ATI3DCtx *c, int n)
                   (fmt & TXF_NON_POWER2) :
                   !!(c->coord_fmt & BIT(8 + n));
 
+    /*
+     * The chips take textures of up to 2048x2048: the 4 bit log2 sizes go
+     * to 32768, and a 32768x32768 ARGB8888 texture is 4 GiB, which a
+     * 32 bit size wrapped to 0. Anything past RADEON_TEX_MAX_BYTES is not
+     * one a driver can have made.
+     */
+    if (!size || size > RADEON_TEX_MAX_BYTES) {
+        qemu_log_mask(LOG_GUEST_ERROR, "radeon_3d: texture %d of %" PRIu64
+                      " bytes\n", n, size);
+        return false;
+    }
     if (!radeon_tex_map(s, addr, size, &t->data, &t->copy, &t->xm)) {
         return false;
     }
@@ -1676,7 +1702,7 @@ static bool radeon_depth_pass(ATI3DCtx *c, int x, int y, float z)
     uint32_t off = c->zb_offset + (y * c->zb_pitch + x) * c->zb_bypp;
     uint32_t d, znew;
 
-    if (off + c->zb_bypp > s->vga.vram_size) {
+    if (!radeon_vram_fits(s, off, c->zb_bypp)) {
         return true;
     }
     d = radeon_ld(s->vga.vram_ptr, off, c->zb_bypp, c->zxm);
@@ -1696,7 +1722,7 @@ static bool radeon_depth_stencil(ATI3DCtx *c, int x, int y, float z)
     uint8_t st, ref = c->st_ref;
     bool pass = true;
 
-    if (off + c->zb_bypp > s->vga.vram_size) {
+    if (!radeon_vram_fits(s, off, c->zb_bypp)) {
         return true;
     }
     d = radeon_ld(s->vga.vram_ptr, off, c->zb_bypp, c->zxm);
@@ -1782,7 +1808,7 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
     uint32_t v, old = 0;
     int i;
 
-    if (!c->cb_sys && off + c->cb_bypp > s->vga.vram_size) {
+    if (!c->cb_sys && !radeon_vram_fits(s, off, c->cb_bypp)) {
         return;
     }
     if ((c->pp_cntl & PP_ALPHA_TEST_ENABLE) &&
@@ -1843,7 +1869,7 @@ static void radeon_put_fragment(ATI3DCtx *c, int x, int y, float z,
         off = c->zb_offset +
               radeon_3d_tile_offset(c->zb_offset, c->cb_tile, c->zb_pitch * 4,
                                     x + c->zdx, y + c->zdy, 4);
-        if (off + 4 <= s->vga.vram_size) {
+        if (radeon_vram_fits(s, off, 4)) {
             radeon_cb_store(c, off, v);
         }
     }
@@ -2475,6 +2501,31 @@ static void radeon_point(ATI3DCtx *c, const ATIVertex *v)
     }
 }
 
+/*
+ * Narrows [*t0, *t1] of p + d * t to where lo <= p + d * t < hi; false if
+ * nothing is left.
+ */
+static bool radeon_clip_axis(float p, float d, int lo, int hi,
+                             double *t0, double *t1)
+{
+    double a, b;
+
+    if (d == 0.0f) {
+        return p >= lo && p < hi;
+    }
+    a = (lo - (double)p) / d;
+    b = (hi - (double)p) / d;
+    if (a > b) {
+        double tmp = a;
+
+        a = b;
+        b = tmp;
+    }
+    *t0 = MAX(*t0, a);
+    *t1 = MIN(*t1, b);
+    return *t0 <= *t1;
+}
+
 /* a one pixel wide line, with its attributes in a straight line */
 static void radeon_line(ATI3DCtx *c, const ATIVertex *v0, const ATIVertex *v1)
 {
@@ -2482,15 +2533,33 @@ static void radeon_line(ATI3DCtx *c, const ATIVertex *v0, const ATIVertex *v1)
     ATIVertex sv[2];
     ATIFrag f0, f1, f;
     float dx = v1->x - v0->x, dy = v1->y - v0->y;
-    int steps = (int)ceilf(MAX(fabsf(dx), fabsf(dy)));
-    int i, k, n;
+    double steps, t0, t1;
+    int64_t i, first, last;
+    int k, n;
+
+    if (!isfinite(dx) || !isfinite(dy)) {
+        return;
+    }
+    /*
+     * Only the part of the line in the scissors is walked: a line from far
+     * outside would otherwise take as many steps as it is long.
+     */
+    t0 = 0.0;
+    t1 = 1.0;
+    if (!radeon_clip_axis(v0->x, dx, c->clip_x0, c->clip_x1 + 1, &t0, &t1) ||
+        !radeon_clip_axis(v0->y, dy, c->clip_y0, c->clip_y1 + 1, &t0, &t1)) {
+        return;
+    }
+    steps = ceil(MAX(fabsf(dx), fabsf(dy)));
+    first = MAX((int64_t)floor(t0 * steps) - 1, 0);
+    last = MIN((int64_t)ceil(t1 * steps) + 1, (int64_t)MAX(steps, 1.0) - 1);
 
     radeon_shade_vertices(c, sv, in, 2, c->prov ? c->prov : v1);
     radeon_vertex_frag(c, &sv[0], &f0);
     radeon_vertex_frag(c, &sv[1], &f1);
     /* the last pixel is left out, as in GL */
-    for (i = 0; i < MAX(steps, 1); i++) {
-        float t = steps ? (float)i / steps : 0.0f;
+    for (i = first; i <= last; i++) {
+        float t = steps ? (float)(i / steps) : 0.0f;
         int x = (int)floorf(v0->x + dx * t), y = (int)floorf(v0->y + dy * t);
 
         if (!radeon_inside(c, x, y)) {
@@ -4731,7 +4800,7 @@ static void radeon_clear_zmask(RadeonState *s, uint32_t first, uint32_t n)
         for (y = y0; y < y0 + 16; y++) {
             uint32_t row = base + (y * pitch + x0) * bypp;
 
-            if (row + 16 * bypp > s->vga.vram_size) {
+            if (!radeon_vram_fits(s, row, 16 * bypp)) {
                 goto done;
             }
             for (x = 0; x < 16; x++) {
@@ -4894,10 +4963,15 @@ static void r200_st_vertex(RadeonState *s, const float pos[4])
     uint32_t *d;
     int n, k;
 
-    if (size != t->st_size) {
-        /* another format: the vertices so far cannot go with these */
+    if (size != t->st_size || fmt0 != t->st_fmt0 || fmt1 != t->st_fmt1) {
+        /*
+         * another format: the vertices so far cannot go with these, and
+         * they are drawn in the format they were made in
+         */
         t->st_count = t->st_dwords = 0;
         t->st_size = size;
+        t->st_fmt0 = fmt0;
+        t->st_fmt1 = fmt1;
     }
     if (t->st_count >= ATI_3D_MAX_VERTS) {
         return;
@@ -5018,8 +5092,7 @@ static bool r200_st_write(RadeonState *s, hwaddr addr, uint32_t data)
     }
     case R200_SE_VTX_ST_END_OF_PKT:
         if (t->st_count) {
-            r200_draw_buf(s, r3d(s, R200_SE_VTX_FMT_0),
-                          r3d(s, R200_SE_VTX_FMT_1), r3d(s, R3D_SE_VF_CNTL),
+            r200_draw_buf(s, t->st_fmt0, t->st_fmt1, r3d(s, R3D_SE_VF_CNTL),
                           t->st_buf, t->st_count, t->st_size);
         }
         t->st_count = t->st_dwords = 0;
