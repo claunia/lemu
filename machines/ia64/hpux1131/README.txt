@@ -3,7 +3,7 @@ HP-UX 11i v3 (B.11.31) for Itanium on QEMU's HP rx2660 (one Itanium 2 CPU, 4 GB,
 Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
 HP-UX boots by itself in about 3 minutes. The window shows the boot, then the CDE login: log in as root, no password. The terminal shows the firmware and the boot loader, then a login of its own ("Console Login:"). Or telnet 127.0.0.1 6423.
 When idle, HP-UX halts the CPU (kctune idle_cpu_hint_enable=1), so QEMU uses little host CPU.
-Installed: HP-UX 11i v3 Mission Critical Operating Environment (B.11.31, the first 11i v3 release of 2007), with CDE.
+Installed: HP-UX 11i v3 Data Center Operating Environment (B.11.31.2005, the May 2020 release), with CDE. HP Integrity VM is not installed. GNU tools: gcc/g++ 4.7.2 in /usr/local/ia64/bin; bash 5.2, gmake 4.4.1, binutils, coreutils 9.5, bison, flex, m4, autoconf, perl 5.34, xz, lzip, bzip2, gzip, screen, 7za, lsof, ncftp, hexedit, tcl/tk, nedit and rdesktop in /usr/local/bin. These folders are at the end of the PATH, so the HP-UX tools come first.
 Graphics: -vga radeon, QEMU's radeon device as the rx2660's ATI ES1000 (model=es1000; the machine picks it). CDE runs with the right colours, 2D acceleration and a hardware cursor that QEMU draws into the screen (guest_hwcursor=true).
 Click in the window to use the mouse. Ctrl-Alt-G lets it go.
 Ctrl-A c switches to the QEMU monitor and back. Ctrl-A x stops QEMU at once.
