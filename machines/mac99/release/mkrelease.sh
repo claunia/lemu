@@ -34,7 +34,7 @@ disk=$(sed -n 's/.*-drive file=\([^,]*\),.*/\1/p' "$here/../$os/run.sh")
 src=$vm/$disk
 [ -f "$src" ] || src=$vm/disk.qc2
 [ -f "$src" ] || { echo "$0: no $vm/$disk or $vm/disk.qc2" >&2; exit 1; }
-plats="macos-arm64 linux-x86_64 linux-aarch64 windows-x86_64"
+plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
 for p in $plats; do
     [ -d "$bin/$p" ] || { echo "$0: no $bin/$p" >&2; exit 1; }
 done
@@ -45,6 +45,7 @@ esac
 out=$(cd "$(dirname "$4")" && pwd)/$(basename "$4")
 # the macOS binaries must be signed with the Developer ID and notarized
 sh "$top/machines/release/sign-mac.sh" -c "$bin/macos-arm64"
+sh "$top/machines/release/sign-mac.sh" -c "$bin/macos-x86_64"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 r=$t/$name
@@ -60,7 +61,7 @@ find "$top/pc-bios/keymaps" -type f ! -name meson.build \
 for p in $plats; do
     cp -a "$bin/$p" "$r/bin/"
 done
-for d in "$r/bin/share/qemu" "$r/bin/windows-x86_64/share"; do
+for d in "$r/bin/share/qemu" "$r/bin/windows-x86_64/share" "$r/bin/windows-arm64/share"; do
     mkdir -p "$d"
     cp "$top/pc-bios/openbios-ppc-mac99" "$d/"
 done
