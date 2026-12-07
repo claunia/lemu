@@ -60,11 +60,13 @@ find "$top/pc-bios/keymaps" -type f ! -name meson.build \
 for p in $plats; do
     cp -a "$bin/$p" "$r/bin/"
 done
-# MODEL= can pick any card, so all the Mac ROMs go in
 for d in "$r/bin/share/qemu" "$r/bin/windows-x86_64/share"; do
     mkdir -p "$d"
-    cp "$top/pc-bios/openbios-ppc-mac99" "$top"/pc-bios/ati-mac-*.rom "$d/"
+    cp "$top/pc-bios/openbios-ppc-mac99" "$d/"
 done
+# MODEL= can pick any card, so all the Mac ROMs go in, in the kit's own
+# folder (run.sh gives QEMU -L .): a new bin/ leaves them where they are
+cp "$top"/pc-bios/ati-mac-*.rom "$r/"
 chmod 644 "$r/$disk"
 
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 \

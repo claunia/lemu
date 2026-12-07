@@ -4,7 +4,8 @@
 # an ATI Rage 128 Pro in the AGP slot, Sun GEM Ethernet.
 #
 # The card runs the Open Firmware FCode of the ROM of ATI's Mac card
-# (ati-mac-rage128p.rom), as on a Mac; the firmware is openbios-ppc-mac99.
+# (ati-mac-rage128p.rom, in this folder: -L . makes QEMU look here), as on a
+# Mac; the firmware is openbios-ppc-mac99.
 # MODEL= picks another card: rv100 (Radeon 7000), rv280 (Radeon 9200).
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
@@ -24,6 +25,7 @@ export SDL_MOUSE_FOCUS_CLICKTHROUGH=1
 exec "$q" \
  -name "Mac OS 9.1 G4 MAC99 $model" \
  -M mac99 -m 512M \
+ -L . \
  -g 1024x768x32 \
  $card \
  -netdev user,id=n0 -device sungem,netdev=n0 \

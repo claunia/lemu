@@ -52,7 +52,8 @@ On `mac99` with a G4 CPU (the default of `qemu-system-ppc`):
   and not in git: they come from "Original ATI PPC Roms" in the
   [Macintosh Repository](https://www.macintoshrepository.org/28211-ati-and-nvidia-video-card-rom-files),
   renamed as in the table; put them in `pc-bios` before you build or make
-  a kit (`release/mkrelease.sh` copies them into the kits). Mac OS 9 on
+  a kit (`release/mkrelease.sh` copies them into the folder of each kit,
+  outside `bin`, and the kits' run scripts give QEMU `-L .`). Mac OS 9 on
   the Rage 128 Pro needs its ROM: without it, it stops at the desktop.
 
 | ROM | PCI ID | Card | Device | Nodes its FCode makes |

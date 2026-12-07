@@ -9,6 +9,7 @@ if "%MODEL%"=="rage128" set CARD=
 bin\windows-x86_64\qemu-system-ppc.exe ^
  -name "Mac OS 9.2.2 G4 MAC99 %MODEL%" ^
  -M mac99 -m 512M ^
+ -L . ^
  -g 1024x768x32 ^
  %CARD% ^
  -netdev user,id=n0 -device sungem,netdev=n0 ^
