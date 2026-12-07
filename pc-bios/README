@@ -116,7 +116,8 @@
   (https://www.macintoshrepository.org/28211-ati-and-nvidia-video-card-rom-files),
   renamed as below. Put them in this folder: the build installs those it
   finds, mac99 gives each card the ROM of its model, and
-  machines/mac99/release/mkrelease.sh puts them in the mac99 kits. Mac OS 9
+  machines/mac99/release/mkrelease.sh puts them in the folder of each
+  mac99 kit, which its run scripts give QEMU with -L. Mac OS 9
   does not run on the Rage 128 Pro without its ROM. Each goes with the
   model of the radeon or ati-vga device of the same PCI ID:
 
