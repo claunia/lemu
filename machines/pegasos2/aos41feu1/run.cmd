@@ -1,10 +1,14 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+rem the QEMU for x64 or ARM64 Windows
+set arch=x86_64
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set arch=arm64
+if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 rem AmigaOS 4.1 Final Edition Update 1 on a Genesi/bPlan Pegasos II (pegasos2): MPC7457 G4, 1 GB RAM. See run.sh.
 rem set MODEL=rv100 before run.cmd for a Radeon 7000 instead of the Radeon 9250 (rv280).
 if "%MODEL%"=="" set MODEL=rv280
-bin\windows-x86_64\qemu-system-ppc.exe ^
+bin\windows-%arch%\qemu-system-ppc.exe ^
  -name "AmigaOS 4.1 Final Edition Update 1 G4 PEGASOS2" ^
  -M pegasos2 -m 1024 ^
  -drive if=pflash,file=flash.bin,format=raw ^
