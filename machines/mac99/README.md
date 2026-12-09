@@ -236,12 +236,14 @@ of [../release](../release/README.md):
 | Option | Why |
 |---|---|
 | `-M mac99,via=pmu` | Mac OS 9 shuts the machine down through the PMU: `halt` in MachTen ends QEMU. USB keyboard and mouse. |
+| `-vga std -bios openbios-ppc` | QEMU's VGA with `qemu_vga.ndrv` and upstream's OpenBIOS, which the kit's disk was set up with. Without them a G4 mac99 has the ATI Rage 128 Pro and `openbios-ppc-mac99` (see above). |
 | `-m 512` | Mac OS 9 and MachTen use less, but more does no harm. |
 | `-g 1024x768x32` | The qemu_vga.ndrv driver gives Mac OS this mode. |
 | `-nic ...,model=sungem` | Open Transport has a driver for the Sun GEM. |
 | `if=ide,index=0` | The disk on the first IDE channel. `index=2` is the CD. |
 
-- Mac OS "Restart" hangs in OpenBIOS: shut down and start QEMU again.
+- Mac OS "Restart" works: QEMU's CPU reset now clears the BATs that
+  made OpenBIOS hang after it (see [Mac OS 9](#mac-os-9)).
 - Drive Setup 2.x of Mac OS 9.1 and up sends ATA SET FEATURES 0x88 (and
   other ATA-1 and ATA-2 subcommands) before it initializes a disk. LEMU
   accepts them (`hw/ide/core.c`); upstream QEMU aborts the command and
