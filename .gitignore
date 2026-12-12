@@ -20,5 +20,6 @@ GTAGS
 *.depend_raw
 *.swp
 *.patch
+!/machines/openbios/patches/*.patch
 *.gcov
 /pc-bios/ati-mac-*.rom
