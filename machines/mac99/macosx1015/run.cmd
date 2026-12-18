@@ -9,7 +9,7 @@ rem Mac OS X 10.1.5 on a Power Mac G4 (AGP Graphics) (mac99) with an ATI Radeon 
 rem set MODEL= before run.cmd for another card: r100 (Radeon 7200), rv100 (Radeon 7000). MODEL=rage128 gives the Rage 128 Pro (untested).
 if "%MODEL%"=="" set MODEL=rv200
 set CARD=-vga none -device radeon,model=%MODEL%,vgamem_mb=64
-if "%MODEL%"=="rage128" set CARD=
+if "%MODEL%"=="rage128" set CARD=-vga ati
 bin\windows-%arch%\qemu-system-ppc.exe ^
  -name "Mac OS X 10.1.5 G4 MAC99 %MODEL%" ^
  -M mac99 -m 1G ^

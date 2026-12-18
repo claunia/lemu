@@ -4,7 +4,7 @@ Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.3
 The firmware is LEMU's OpenBIOS for mac99 (openbios-ppc-mac99), which runs the Open Firmware FCode of the card's Mac ROM (ati-mac-rv280.rom) as a Mac does and then boots Mac OS X 10.4.11 with BootX. The first boot can sit at the gray screen and the happy Mac for minutes.
 Graphics card: QEMU's radeon device as a Radeon 9200 (model=rv280). Drivers: ATIRadeon8500.kext 1.4.18 (Quartz Extreme) and the ndrv of the card's ROM.
 Other cards: MODEL=... ./run.sh (on Windows: set MODEL=..., then run.cmd): r200 (Radeon 8500), rv250d (Radeon 9000 Pro), rv200 (Radeon 7500).
-Mac OS X should also be compatible with the ATI Rage 128 Pro, mac99's own card (MODEL=rage128 ./run.sh; on Windows set MODEL=rage128), whose driver it has, but that card is untested with this kit: it is left to your discretion.
+Mac OS X should also be compatible with the ATI Rage 128 Pro, the G4's own card (MODEL=rage128 ./run.sh; on Windows set MODEL=rage128), whose driver it has, but that card is untested with this kit: it is left to your discretion.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.

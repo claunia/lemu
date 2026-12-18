@@ -5,7 +5,7 @@ The firmware is LEMU's OpenBIOS for mac99 (openbios-ppc-mac99), which runs the O
 Graphics card: QEMU's radeon device as a Radeon 7500 (model=rv200). Drivers: ATIRadeon.kext 1.1.16 and the ndrv of the card's ROM.
 Other cards: MODEL=... ./run.sh (on Windows: set MODEL=..., then run.cmd): r100 (Radeon 7200), rv100 (Radeon 7000).
 Mac OS X 10.1 has no driver for the Radeon 8500 and later (ATIRadeon8500.kext came with 10.2): the Radeon 7500 is the newest card it accelerates.
-Mac OS X should also be compatible with the ATI Rage 128 Pro, mac99's own card (MODEL=rage128 ./run.sh; on Windows set MODEL=rage128), whose driver it has, but that card is untested with this kit: it is left to your discretion.
+Mac OS X should also be compatible with the ATI Rage 128 Pro, the G4's own card (MODEL=rage128 ./run.sh; on Windows set MODEL=rage128), whose driver it has, but that card is untested with this kit: it is left to your discretion.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.

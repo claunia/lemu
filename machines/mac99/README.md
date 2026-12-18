@@ -1,8 +1,10 @@
 # Mac OS 9, Mac OS X and Power MachTen on the Power Mac G4 (mac99)
 
-**TL;DR** `-M mac99` with a G4 is a Power Mac G4 (AGP Graphics): its
-default card is an ATI Rage 128 Pro in the AGP slot, with the ROM of
-Apple's card. A `radeon` given with `-device` goes in the AGP slot too.
+**TL;DR** `-M mac99 -vga ati` with a G4 is a Power Mac G4 (AGP
+Graphics): an ATI Rage 128 Pro in the AGP slot, with the ROM of Apple's
+card, and `openbios-ppc-mac99`. A `radeon` given with `-device` goes in
+the AGP slot too. Without an ATI card, mac99 stays as it was: QEMU's VGA
+and `openbios-ppc`.
 Each folder below is a kit: its `run.sh` boots one system on the card its
 ATI drivers take.
 
@@ -22,7 +24,7 @@ ATI drivers take.
 [machten414](machten414) is Power MachTen 4.1.4 on Mac OS 9.2.2, on
 QEMU's VGA instead of an ATI card: see [Power MachTen 4.1.4](#power-machten-414).
 
-Mac OS 9 stays on the Rage 128 Pro, mac99's own card. Each Mac OS X kit
+Mac OS 9 stays on the Rage 128 Pro, the G4's own card. Each Mac OS X kit
 has the newest card that LEMU emulates and that the system's ATI drivers
 match (their `IOPCIMatch`): 10.0 knows only the first Radeon, 10.1 has
 only the R100 family's driver, and 10.2 and later take the Radeon 9200
@@ -45,11 +47,12 @@ disks are not in the repository.
 
 On `mac99` with a G4 CPU (the default of `qemu-system-ppc`):
 
-- the default display is `ati`, the Rage 128 Pro (1002:5046), on the
-  UniNorth AGP bus, as in the AGP slot of the G4;
+- `-vga ati` is the Rage 128 Pro (1002:5046) and `-vga radeon` a Radeon,
+  on the UniNorth AGP bus, as in the AGP slot of the G4;
 - an `ati-vga` or `radeon` given with `-device` and no `bus=` goes on the
-  AGP bus too (a `radeon` unless `agp=off`), and `-device radeon` turns
-  the default card off;
+  AGP bus too (a `radeon` unless `agp=off`);
+- with such a card the firmware is `openbios-ppc-mac99`, unless `-bios`
+  gives another;
 - a card in the AGP slot without `romfile=` gets the ROM of ATI's Mac card
   of its PCI ID from pc-bios, as Macs had them. These are ATI's firmware
   and not in git: they come from "Original ATI PPC Roms" in the
@@ -78,13 +81,14 @@ in the ROM the firmware makes the nodes and `ATY,*` properties of Apple's
 FCode itself (with the EDID it reads through DDC) and a console in the
 mode of `-g`.
 
-`-vga std` gives QEMU's VGA on the PCI bus. With a 970 CPU
-(`qemu-system-ppc64`) mac99 is a G5: no AGP bus, `openbios-ppc` and QEMU's
-VGA, as before.
+Without an ATI card, mac99 is upstream's: its default display is QEMU's
+VGA on the PCI bus, and its firmware `openbios-ppc`. With a 970 CPU
+(`qemu-system-ppc64`) mac99 is a G5: no AGP bus, `openbios-ppc`, and the
+cards on the PCI bus.
 
 ## What works
 
-Mac OS X 10.3.9 on the Rage 128 Pro (`-M mac99` alone; tried before the
+Mac OS X 10.3.9 on the Rage 128 Pro (`-M mac99 -vga ati`; tried before the
 card had its AGP capability, and not a kit):
 
 - OpenBIOS console from Apple's FCode, BootX and the verbose boot.
@@ -154,8 +158,8 @@ Mac G4's:
 
 ## QEMU changes
 
-- `hw/ppc/mac_newworld.c`: the Rage 128 Pro in the AGP slot by default,
-  cards without a bus there, their Mac ROMs, `openbios-ppc-mac99`.
+- `hw/ppc/mac_newworld.c`: ATI cards in the AGP slot, their Mac ROMs,
+  and `openbios-ppc-mac99` when there is one.
 - `hw/pci-host/uninorth.c`: the main PCI bus has 512 MB from 0x80000000
   (and says so in register 0x48 for Mac OS X's AppleMacRiscPCI); the AGP
   bus has its memory window and a GART.
@@ -236,7 +240,6 @@ of [../release](../release/README.md):
 | Option | Why |
 |---|---|
 | `-M mac99,via=pmu` | Mac OS 9 shuts the machine down through the PMU: `halt` in MachTen ends QEMU. USB keyboard and mouse. |
-| `-vga std -bios openbios-ppc` | QEMU's VGA with `qemu_vga.ndrv` and upstream's OpenBIOS, which the kit's disk was set up with. Without them a G4 mac99 has the ATI Rage 128 Pro and `openbios-ppc-mac99` (see above). |
 | `-m 512` | Mac OS 9 and MachTen use less, but more does no harm. |
 | `-g 1024x768x32` | The qemu_vga.ndrv driver gives Mac OS this mode. |
 | `-nic ...,model=sungem` | Open Transport has a driver for the Sun GEM. |

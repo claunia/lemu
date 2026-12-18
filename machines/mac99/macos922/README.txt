@@ -2,7 +2,7 @@ Mac OS 9.2.2 on QEMU's Power Mac G4 (AGP Graphics) (mac99: G4, 512 MB, ATI Rage 
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The firmware is LEMU's OpenBIOS for mac99 (openbios-ppc-mac99), which runs the Open Firmware FCode of the card's Mac ROM (ati-mac-rage128p.rom) as a Mac does and then boots Mac OS 9.2.2 from the disk. The first boot can sit at the Mac OS 9 startup screen for minutes.
-Graphics card: QEMU's ati-vga device, mac99's own card. Drivers: ATI's extensions of Mac OS 9.2.2, with the ndrv of the card's ROM.
+Graphics card: QEMU's ati-vga device, the G4's own card. Drivers: ATI's extensions of Mac OS 9.2.2, with the ndrv of the card's ROM.
 Other cards: MODEL=... ./run.sh (on Windows: set MODEL=..., then run.cmd): rv100 (Radeon 7000), rv280 (Radeon 9200).
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.

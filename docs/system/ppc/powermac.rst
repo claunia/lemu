@@ -26,9 +26,11 @@ QEMU emulates the following PowerMac peripherals:
 Graphics card of the mac99
 --------------------------
 
-``mac99`` with a G4 CPU (the default of ``qemu-system-ppc``) is a Power
-Mac G4 (AGP Graphics): its default card is the ATI Rage 128 Pro
-(``ati-vga``, 1002:5046) in the AGP slot, on the UniNorth AGP bus. It
+The default display of ``mac99`` is QEMU's VGA on the PCI bus, with
+``openbios-ppc``. ``-M mac99 -vga ati`` with a G4 CPU (the default of
+``qemu-system-ppc``) is a Power Mac G4 (AGP Graphics): the ATI Rage 128
+Pro (``ati-vga``, 1002:5046) is in the AGP slot, on the UniNorth AGP bus,
+and ``-vga radeon`` puts a Radeon there. The Rage 128 Pro
 gets the ROM of Apple's Rage 128 Pro, ``ati-mac-rage128p.rom``, whose
 Open Firmware FCode the firmware runs as a Mac does: it makes the
 ``ATY,Rage128Pd`` node, draws the console and gives Mac OS X the card's
@@ -44,21 +46,20 @@ source: ``pc-bios/README`` says where to get them. Put them in
 ``pc-bios`` before building, or in a data directory given with ``-L``.
 Without its ROM, Mac OS 9 stops at the desktop on the Rage 128 Pro.
 
-For a Radeon instead, give ``-vga none -device radeon,model=...``: an
+For another Radeon, give ``-vga none -device radeon,model=...``: an
 ``ati-vga`` or ``radeon`` given without a bus goes in the AGP slot too
 (a ``radeon`` unless ``agp=off``), and without ``romfile=`` it gets the
 ROM of ATI's Mac card of that model, ``ati-mac-<model>.rom``, if there
 is one (see :ref:`radeon`). ``romfile=`` gives another ROM, and an empty
 one none: the firmware then makes Apple's nodes for the card itself and
-a console in the mode of ``-g``. ``-vga std`` gives QEMU's VGA on the PCI
-bus. Mac OS X 10.0 knows only the first Radeon (``model=r100``); Mac OS
+a console in the mode of ``-g``. Mac OS X 10.0 knows only the first Radeon (``model=r100``); Mac OS
 X 10.1 and later take the others.
 
-The firmware of ``mac99`` with a G4 is ``openbios-ppc-mac99``, OpenBIOS
-with the AGP bus in its device tree and the FCode support for ATI's
-cards (``machines/mac99/firmware``). With a 970 CPU (the default of
-``qemu-system-ppc64``) the machine has no AGP bus, its firmware is
-``openbios-ppc`` and its default card is QEMU's VGA.
+With an ATI card in the AGP slot the firmware is ``openbios-ppc-mac99``,
+OpenBIOS with the AGP bus in its device tree and the FCode support for
+ATI's cards (``machines/mac99/firmware``); without one it is
+``openbios-ppc``. With a 970 CPU (the default of ``qemu-system-ppc64``)
+the machine has no AGP bus, and its firmware is ``openbios-ppc``.
 
 Missing devices
 ---------------

@@ -17,7 +17,7 @@ Linux-aarch64) q=bin/linux-aarch64/qemu-system-ppc ;;
 esac
 model=${MODEL:-rv200}
 case $model in
-rage128) card= ;;
+rage128) card="-vga ati" ;;
 *) card="-vga none -device radeon,model=$model,vgamem_mb=64" ;;
 esac
 # SDL on macOS drops the click that focuses a window
